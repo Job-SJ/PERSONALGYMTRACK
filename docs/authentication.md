@@ -2,8 +2,39 @@
 
 Use an isolated Supabase project and synthetic mailboxes for validation. Keep signup disabled in production while applying the migration and validating existing-account enrollment. Take a backup before the rollout. Apply all repository migrations, including `202611290001_auth_readiness.sql`, before deploying the matching web application and Expo build.
 
+## Required migrations and environment
+
+For a database already current with `main` through `202611280003`, the only new migration is **`202611290001_auth_readiness.sql`**. With Supabase CLI v3, use `supabase migration list --remote=STAGING_PROJECT_REF` and `supabase db push --remote=STAGING_PROJECT_REF --dry-run` to check the plan against the isolated project. Confirm the command?s target before any apply. A fresh database needs these files from `supabase/migrations/` in this order.
+
+```text
+202611250001_core.sql
+202611250002_mfa.sql
+202611250003_sync_lifecycle.sql
+202611260001_nutrition.sql
+202611270001_integration_credentials.sql
+202611270002_coach.sql
+202611270003_notifications.sql
+202611280001_coach_chat.sql
+202611280002_coach_evidence.sql
+202611280003_hevy_workout_metadata.sql
+202611290001_auth_readiness.sql
+```
+
+| Where | Variable | Requirement |
+| --- | --- | --- |
+| Web | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Required. Use the project that holds the existing users and records. |
+| Web | `PGT_REGISTRATION_MODE` | Explicitly set `invite` for this rollout. Unset or invalid values resolve to `invite`. |
+| Web | `PGT_TURNSTILE_SITE_KEY` | Required when CAPTCHA is enabled in Supabase. Use the public key from the same widget. |
+| Web server only | `SUPABASE_SERVER_SECRET` | Required for the additional web request budgets and for existing encrypted integrations and Coach. Retain the existing server secret configuration. |
+| Web server only | `INTEGRATION_KEYS`, `INTEGRATION_ACTIVE_KEY` | Required to keep existing encrypted credentials readable. Preserve every key version referenced by existing envelopes. |
+| Self-hosted web, if using app IP budgets | `PGT_TRUSTED_AUTH_IP_HEADER` | Set to a single-IP header overwritten by the trusted proxy. Vercel uses its platform-owned header automatically. |
+| Expo build | `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `EXPO_PUBLIC_PGT_URL` | Required. Use the same Supabase project as web and the canonical HTTPS web origin. |
+
+Keep existing optional provider settings that are in use. These include `OPENROUTER_INSTANCE_KEY` for instance-funded Coach and `HEVY_API_KEY` with `HEVY_OWNER_ID` for a legacy Hevy connection. SMTP credentials and the Turnstile **private** key are Supabase Dashboard settings. Keep both out of app and Expo environment files.
+
 ## Email and account settings
 
+0. In Supabase **Authentication ? Sign In / Providers**, turn **Allow new users to sign up** off before the rollout. Confirm that the app reports `registration: false` at `GET /api/auth/config` and that direct signup is rejected for both a synthetic existing address and a fresh address in staging. Use a fresh valid challenge for each request when CAPTCHA is enabled.
 1. In Supabase **Authentication → Sign In / Providers**, enable Email and **Confirm email**. Set the password minimum to 12 characters and disable anonymous sign-ins and unused identity providers. Set email OTP expiry to 3,600 seconds. If supported by the project, enable leaked password protection. Keep email confirmation enabled in every registration mode. If using the Management API or self-hosting, also keep SMS auto-confirm disabled so GoTrue uses its obfuscated duplicate-signup response. Review existing accounts provisioned while email confirmation was off because an auto-confirmed historical account already has a confirmation timestamp.
 2. In **Authentication → Email → SMTP Settings**, enable custom SMTP. Set the verified sender address and name, SMTP hostname, port, username and password from your email provider. Configure the provider's SPF, DKIM and DMARC DNS records and disable SMTP link tracking. Send a confirmation and a recovery email to synthetic addresses from outside the Supabase team. The built-in SMTP service is intended for testing. [Supabase SMTP documentation](https://supabase.com/docs/guides/auth/auth-smtp)
 3. In **Authentication → URL Configuration**, set **Site URL** to the exact canonical HTTPS origin, with no trailing slash. Add the exact `https://YOUR_HOST/auth/confirm` and `personalgymtrack://auth/confirm` redirect URLs. Use a separate staging project for localhost and preview URLs. Keep wildcard redirect patterns out of production.
@@ -50,13 +81,44 @@ Use an isolated Supabase project and synthetic mailboxes for validation. Keep si
 | `PGT_REGISTRATION_MODE=invite` (default) | **Allow new users to sign up** off | An administrator sends invitations from **Authentication → Users → Add user → Send invitation**. |
 | `PGT_REGISTRATION_MODE=public` | **Allow new users to sign up** on | Open only after confirming required email verification, CAPTCHA, SMTP, and rate limits in the isolated project. |
 
-The Supabase signup toggle controls requests sent straight to `/auth/v1/signup`. The app setting controls the hosted registration entry points, including Expo discovery. When closing registration, disable Supabase signup first. Rotate or expire outstanding invites as needed when stopping all provisioning. The legacy `PGT_PUBLIC_REGISTRATION=true` is read only when the new mode is unset. The public form requires a Turnstile site key in either case. App signup, resend and recovery use the same feedback for existing and unknown addresses. The hosted raw Auth API controls its own response payloads. Compare responses for synthetic existing and unknown addresses in staging, including response shape and rate limits, before approving public access.
+The Supabase signup toggle controls requests sent straight to `/auth/v1/signup`. The app setting controls the hosted registration entry points, including Expo discovery. When closing registration, disable Supabase signup first. Rotate or expire outstanding invites as needed when stopping all provisioning. Remove the retired `PGT_PUBLIC_REGISTRATION` flag from deployment configuration. Only `PGT_REGISTRATION_MODE=public` can enable the app flow, and it also requires a Turnstile site key. App signup, resend and recovery use the same feedback for existing and unknown addresses.
+
+**Public beta hold.** Supabase's hosted signup API can return an empty identities array for an obfuscated duplicate account and a populated array for a new account. Email confirmation and Turnstile reduce exposure and abuse. They leave this response distinction in place. The Before User Created hook can reject new accounts based on policy and has no documented response-rewriting capability. The Send Email hook controls delivery. The supported mitigation for this release is to keep hosted signup off and use server-side administrator invitations. Leave both app and Supabase public registration closed until a supported path passes the direct-endpoint test with synthetic accounts. [Supabase signup response documentation](https://supabase.com/docs/reference/csharp/v1/auth-signup) ? [Before User Created hook](https://supabase.com/docs/guides/auth/auth-hooks/before-user-created-hook) ? [Administrator invitations](https://supabase.com/docs/guides/auth/users)
 
 ## TOTP and recovery
 
-In **Authentication → Multi-Factor**, enable enrollment and verification for Authenticator App (TOTP). Disable factor types that the deployment does not support. Keep password/email changes protected by Supabase AAL2 for enrolled accounts. Users without TOTP are guided through enrollment when they first sign in. Existing records stay attached to the same user ID. The workspace API, direct Data API and workspace RPCs require confirmed email, a verified TOTP factor and AAL2.
+1. In **Authentication ? Multi-Factor**, enable enrollment **and** verification for Authenticator App (TOTP). Keep password and email changes protected by AAL2 for enrolled users. Disable unsupported factor types and confirm the project's verified-factor limit allows a backup factor.
+2. Before rollout, identify existing users with unconfirmed email or a verified factor type other than TOTP using the Auth administration interface. Resolve those cases individually. For an existing unconfirmed email, have the user complete email verification for the same account. If normal resend is unavailable, verify mailbox control through an approved out-of-band challenge and independently verify account ownership. Then the operator can explicitly confirm that one address using `auth.admin.updateUserById(userId, { email_confirm: true })`. Avoid bulk confirmations or replacement accounts. Resolve verified non-TOTP factors with the account holder before disabling those factor types. When the current app cannot challenge the old factor, use the verified, owner-scoped admin recovery procedure below, then enroll TOTP on the same account.
+3. In staging, sign in as a verified legacy account with no factor. The same user ID should reach authenticator setup. Abandon one setup attempt, start it again, enter a wrong code, then complete with a fresh code. Confirm the workspace, workouts, nutrition, existing integrations and Coach history are available only after AAL2. Sign out and repeat sign-in with the new factor. Repeat from an Expo development build. [Supabase MFA](https://supabase.com/docs/guides/auth/auth-mfa) ? [Update an existing user](https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid)
 
-Ask users to store their authenticator setup key securely or add a separate backup authenticator while signed in. A password reset still requires a TOTP code once enrolled. If all factors and backups are lost, handle recovery manually with independent identity verification. Verify the account and ownership against trusted records, record the support decision, revoke existing sessions, and only then reset factors through authorized Supabase administration. Never remove a factor solely on the strength of an email request. [Supabase MFA](https://supabase.com/docs/guides/auth/auth-mfa)
+### Recover an existing account
+
+1. If the user still has a saved setup key or backup TOTP factor, have them restore the key in their authenticator or select the backup at sign-in. If they forgot the password, issue a normal reset to their existing address. An enrolled user needs a current authenticator code to complete that reset.
+2. If all factors are lost, independently verify ownership using trusted records and record the support decision. An inbox request by itself is insufficient. Identify the existing Auth UUID and use a server-only Supabase administrator client to run `auth.admin.mfa.listFactors({userId})`. Confirm the target user and factor IDs before removal.
+3. Remove only the verified factors that the user lost using `auth.admin.mfa.deleteFactor({userId, id})`. Supabase revokes active sessions when a verified factor is removed. Existing access JWTs can remain valid until expiration. If compromise is suspected, contain access and allow the configured JWT lifetime to elapse before restoring access. Keep the original Auth UUID, verify control of the email, and have the user sign in and enroll or use their remaining factor to add a replacement. Check the original data after AAL2 and record the result. [List factors](https://supabase.com/docs/reference/javascript/auth-admin-listfactors) ? [Delete a factor](https://supabase.com/docs/reference/javascript/auth-admin-deletefactor) ? [Supabase session lifetime](https://supabase.com/docs/guides/auth/sessions)
+
+## Rollback
+
+1. Disable **Allow new users to sign up** in Supabase, set `PGT_REGISTRATION_MODE=invite`, and pause any separately configured cleanup jobs. Capture the currently deployed commit, migration history, Supabase Auth settings and backup references. Keep the database and integration keyring intact.
+2. Fix configuration in place when possible, especially if either TOTP toggle, SMTP, or the Turnstile keys are mismatched. For an application regression, redeploy the previous known-good web/API release and its corresponding email templates and Expo distribution. If the previous client lacks CAPTCHA support, use maintenance mode while restoring the matching app and Auth settings. Keep signup closed throughout.
+3. Leave the additive schema and existing factors in place. The strict RLS predicate still requires MFA even on the older client. If that prevents urgent access for verified legacy accounts, test an emergency forward migration on a copy first. The following temporary relaxation restores AAL1 access only to email-confirmed accounts with no verified TOTP. It applies to the Data API as well as the web app. Use it only with the previous compatible application release, explicit security approval and a time-limited rollback window.
+
+   ```sql
+   create or replace function private.training_aal_allowed() returns boolean
+   language sql stable security definer set search_path = '' as $$
+     select exists (
+       select 1 from auth.users where id = auth.uid() and email_confirmed_at is not null
+     ) and (
+       coalesce(auth.jwt()->>'aal' = 'aal2', false)
+       or not exists (
+         select 1 from auth.mfa_factors
+         where user_id = auth.uid() and status = 'verified' and factor_type = 'totp'
+       )
+     );
+   $$;
+   ```
+
+4. Verify synthetic existing users, MFA challenges, data isolation and closed signup. To end the rollback, apply the original strict `create or replace function private.training_aal_allowed()` statement from `202611290001_auth_readiness.sql` in a new forward migration. Keep database migration history intact. A database restore is reserved for data loss, since restoring an older snapshot can discard newer activity.
 
 ## Unverified account cleanup
 

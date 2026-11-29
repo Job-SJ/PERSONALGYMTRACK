@@ -2,15 +2,11 @@ import 'server-only';
 import {createServerClient} from '@supabase/ssr';
 import {cookies} from 'next/headers';
 import {redirect} from 'next/navigation';
-import {authCookieOptions,configuredSupabase} from './connection-env';
+import {authCookieOptions,configuredSupabase,registrationMode} from './connection-env';
 
 export const config=()=>configuredSupabase();
 export const configured=()=>Boolean(config());
-export function registrationMode() {
-  const mode=process.env.PGT_REGISTRATION_MODE;
-  if(mode==='public'||(!mode&&process.env.PGT_PUBLIC_REGISTRATION==='true')) return 'public';
-  return mode==='disabled'?'disabled':'invite';
-}
+export {registrationMode} from './connection-env';
 export const turnstileSiteKey=()=>process.env.PGT_TURNSTILE_SITE_KEY?.trim()||'';
 export const publicRegistration=()=>configured()&&registrationMode()==='public'&&Boolean(turnstileSiteKey());
 export async function db() {

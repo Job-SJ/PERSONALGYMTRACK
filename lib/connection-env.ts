@@ -26,3 +26,8 @@ export function configuredSupabase(env = process.env) {
   // credentials configured after a production build are picked up on restart.
   return publicSupabase(env[urlVariable], env[keyVariable]);
 }
+
+export function registrationMode(env=process.env) {
+  const mode=env.PGT_REGISTRATION_MODE;
+  return mode==='public'||mode==='disabled'?mode:'invite';
+}

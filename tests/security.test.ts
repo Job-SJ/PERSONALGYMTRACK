@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {authCookieOptions} from '../lib/connection-env';
+import {authCookieOptions,registrationMode} from '../lib/connection-env';
 import {searchFoods} from '../app/nutrition-actions';
 
 vi.mock('../lib/supabase',()=>({session:vi.fn().mockResolvedValue({})}));
@@ -21,4 +21,12 @@ it('rejects Open Food Facts redirects and returns a generic connection error',as
   expect(transport).toHaveBeenCalledOnce();
   expect(transport).toHaveBeenCalledWith(expect.objectContaining({hostname:'world.openfoodfacts.org'}),
     expect.objectContaining({redirect:'error',signal:expect.any(AbortSignal)}));
+});
+
+it('requires explicit registration mode even if a legacy public signup flag is set',()=>{
+  expect(registrationMode({})).toBe('invite');
+  expect(registrationMode({PGT_PUBLIC_REGISTRATION:'true'})).toBe('invite');
+  expect(registrationMode({PGT_REGISTRATION_MODE:'typo',PGT_PUBLIC_REGISTRATION:'true'})).toBe('invite');
+  expect(registrationMode({PGT_REGISTRATION_MODE:'disabled'})).toBe('disabled');
+  expect(registrationMode({PGT_REGISTRATION_MODE:'public'})).toBe('public');
 });

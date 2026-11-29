@@ -11,7 +11,7 @@ const env={
   SUPABASE_SERVER_SECRET:'sb_secret_synthetic-fixture',
   INTEGRATION_KEYS:JSON.stringify({synthetic:Buffer.alloc(32,7).toString('base64url')}),
   INTEGRATION_ACTIVE_KEY:'synthetic',
-  HEVY_API_KEY:'disabled',HEVY_OWNER_ID:'disabled',OPENROUTER_INSTANCE_KEY:'synthetic-test-provider-key',PGT_PUBLIC_REGISTRATION:'false',
+  HEVY_API_KEY:'disabled',HEVY_OWNER_ID:'disabled',OPENROUTER_INSTANCE_KEY:'synthetic-test-provider-key',PGT_PUBLIC_REGISTRATION:'true',
   PGT_REGISTRATION_MODE:process.env.PGT_AUTH_PUBLIC_E2E==='1'?'public':'invite',
   PGT_TURNSTILE_SITE_KEY:process.env.PGT_AUTH_PUBLIC_E2E==='1'?'synthetic-widget-site-key':'',
   NODE_OPTIONS:'--import=./e2e-private/fixture-provider.mjs',

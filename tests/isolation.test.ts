@@ -1,5 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
+import {credentialKeyring,openCredential,sealCredential} from '../lib/credential-envelope';
 import {expect,it} from 'vitest';
 import {partnerReply,planCoachAnalysis} from '../lib/coach-analysis';
 import type {PartnerWorkout} from '../lib/coach-partners';
@@ -99,7 +100,46 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
         add column created_at timestamptz, add column confirmation_sent_at timestamptz, add column recovery_sent_at timestamptz;
       update auth.users set email_confirmed_at=now() where id='${owner}';
     `);
+    const legacy='50000000-0000-0000-0000-000000000005';
+    const keyring=credentialKeyring(JSON.stringify({synthetic:Buffer.alloc(32,7).toString('base64url')}),'synthetic');
+    const scope={owner:legacy,provider:'hevy'} as const;
+    const envelope=sealCredential('synthetic-legacy-credential',scope,keyring);
+    await sql.query('insert into auth.users(id,email_confirmed_at) values ($1,now())',[legacy]);
+    await sql.query(`insert into public.workouts(user_id,id,title,source,started_at,ended_at)
+      values ($1,'synthetic-legacy-workout','Legacy workout','csv',now(),now())`,[legacy]);
+    await sql.query(`insert into public.nutrition_entries(user_id,day,meal,portion)
+      values ($1,'2026-11-28','Lunch','{"amount":1}')`,[legacy]);
+    await sql.query('insert into public.integration_credentials values ($1,$2,$3)',[legacy,'hevy',JSON.stringify(envelope)]);
+    await sql.query('insert into public.coach_conversations(id,user_id) values ($1,$1)',[legacy]);
+    await sql.query(`insert into public.coach_turns(id,conversation_id,user_id,prompt)
+      values (gen_random_uuid(),$1,$1,'Synthetic legacy conversation')`,[legacy]);
     await sql.exec(await readFile(new URL('../supabase/migrations/202611290001_auth_readiness.sql',import.meta.url),'utf8'));
+    await sql.exec('set role authenticated');
+    const legacyClaims=(aal:string)=>sql.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:legacy,aal})]);
+    await legacyClaims('aal1');
+    expect((await sql.query('select id from public.workouts')).rows).toEqual([]);
+    expect((await sql.query('select id from public.nutrition_entries')).rows).toEqual([]);
+    expect((await sql.query('select id from public.coach_conversations')).rows).toEqual([]);
+    await sql.exec('reset role');
+    await sql.query("insert into auth.mfa_factors values ($1,'unverified','totp')",[legacy]);
+    await sql.exec('set role authenticated');
+    await legacyClaims('aal2');
+    expect((await sql.query('select id from public.workouts')).rows).toEqual([]);
+    await sql.exec('reset role');
+    await sql.query("update auth.mfa_factors set status='verified' where user_id=$1",[legacy]);
+    await sql.exec('set role authenticated');
+    await legacyClaims('aal2');
+    expect((await sql.query('select id,title from public.workouts')).rows)
+      .toEqual([{id:'synthetic-legacy-workout',title:'Legacy workout'}]);
+    expect((await sql.query('select meal,portion from public.nutrition_entries')).rows)
+      .toEqual([{meal:'Lunch',portion:{amount:1}}]);
+    expect((await sql.query('select prompt from public.coach_turns')).rows)
+      .toEqual([{prompt:'Synthetic legacy conversation'}]);
+    await expect(sql.query('select envelope from public.integration_credentials')).rejects.toThrow(/permission denied/);
+    await sql.exec('set role service_role');
+    const encrypted=await sql.query<{envelope:unknown}>('select envelope from public.integration_credentials where user_id=$1',[legacy]);
+    expect(encrypted.rows).toEqual([{envelope}]);
+    expect(openCredential(encrypted.rows[0].envelope,scope,keyring)).toBe('synthetic-legacy-credential');
     await sql.exec('set role authenticated');
     await setAal('aal1');
     expect((await sql.query('select value from public.body_measurements')).rows).toEqual([]);
@@ -123,7 +163,7 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     `);
     expect((await sql.query('select private.cleanup_unverified_accounts() as candidates')).rows).toEqual([{candidates:1}]);
     expect((await sql.query("select private.cleanup_unverified_accounts(interval '7 days',10,false) as deleted")).rows).toEqual([{deleted:1}]);
-    expect((await sql.query('select id from auth.users order by id')).rows).toEqual([{id:owner},{id:other}]);
+    expect((await sql.query('select id from auth.users order by id')).rows).toEqual([{id:owner},{id:other},{id:legacy}]);
     const deletionId='40000000-0000-0000-0000-000000000004';
     await sql.query('insert into auth.users(id,email_confirmed_at) values ($1,now())',[deletionId]);
     await sql.query("insert into auth.mfa_factors values ($1,'verified','totp')",[deletionId]);
@@ -184,7 +224,7 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     await expect(sql.query("update public.coach_turns set attempt=gen_random_uuid(),started_at=now() where prompt='Synthetic follow-up'"))
       .rejects.toThrow(/coach_turns_one_generation/);
     await sql.query('delete from public.coach_conversations where id=$1 and user_id=$1',[owner]);
-    expect((await sql.query('select prompt from public.coach_turns')).rows).toEqual([{prompt:'Synthetic other message'}]);
+    expect((await sql.query('select prompt from public.coach_turns')).rows).toEqual(expect.arrayContaining([{prompt:'Synthetic other message'},{prompt:'Synthetic legacy conversation'}]));
     expect((await sql.query('select count(*)::int as count from public.coach_usage where user_id=$1',[owner])).rows).toEqual([{count:2}]);
     await sql.query("insert into public.notification_preferences(user_id,timezone,reminder_time,quiet_start,quiet_end,categories) values ($1,'Europe/Amsterdam','19:00','22:00','08:00',array['weekly'])",[owner]);
     expect((await sql.query('select user_id from public.claim_notification_accounts(10)')).rows).toEqual([{user_id:owner}]);
