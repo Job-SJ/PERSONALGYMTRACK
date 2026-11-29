@@ -30,9 +30,12 @@ export const isFree=(selection:Selection)=>selection.prompt===0&&selection.compl
 export const reserveMicros=(selection:Selection)=>Math.ceil((selection.prompt*inputTokenReserve+selection.completion*outputTokens)*1_000_000);
 export const reserveChatMicros=(selection:Selection)=>2*reserveMicros(selection);
 
-export class CoachProviderError extends Error {}
+export class CoachProviderError extends Error {
+  constructor(message:string,readonly charge?:Omit<Answer,'text'>){super(message);}
+}
+const rejectedCharge={costMicros:0,promptTokens:0,completionTokens:0};
 export class CoachConnectionError extends CoachProviderError {
-  constructor(message:string,readonly kind:'invalid-key'|'credit-limit'){super(message);}
+  constructor(message:string,readonly kind:'invalid-key'|'credit-limit'){super(message,rejectedCharge);}
 }
 type Answer={text:string;promptTokens:number;completionTokens:number;costMicros:number};
 export type CoachMessage={role:'user'|'assistant';content:string};
@@ -57,6 +60,8 @@ const usageSchema=z.object({
   completion_tokens:z.number().int().nonnegative().max(outputTokens),
   cost:z.number().nonnegative(),
 });
+const reportedCharge=(usage:z.infer<typeof usageSchema>)=>({promptTokens:usage.prompt_tokens,
+  completionTokens:usage.completion_tokens,costMicros:Math.ceil(usage.cost*1_000_000)});
 const completionSchema=z.object({
   model:modelId,
   choices:z.tuple([z.object({finish_reason:z.enum(['stop','length']),message:z.object({
@@ -126,7 +131,7 @@ export function openRouter(key:string,transport=fetch,timeout=20_000):CoachProvi
         await response.body?.cancel();
         if(response.status===401||response.status===403) throw new CoachConnectionError('OpenRouter rejected the connection. Review your key and privacy settings.','invalid-key');
         if(response.status===402) throw new CoachConnectionError('Check the credit or spending limit on this OpenRouter key.','credit-limit');
-        if(response.status===429) throw new CoachProviderError('OpenRouter is busy. Try again later.');
+        if(response.status===429) throw new CoachProviderError('OpenRouter rate-limited this model or key. Try again shortly or check its quota.',rejectedCharge);
         throw new CoachProviderError('OpenRouter could not serve this request. Review the model or try again later.');
       }
       const reader=response.body.getReader();
@@ -164,8 +169,8 @@ export function openRouter(key:string,transport=fetch,timeout=20_000):CoachProvi
   async function complete(selection:Selection,system:string,messages:(CoachMessage|NativeContinuation)[],signal?:AbortSignal,
     onDelta?:(delta:string)=>void,disableTools=false){
     const input=system+messages.map(row=>'tool_calls' in row?JSON.stringify(row):row.content).join('');
-    if(new TextEncoder().encode(input).length>coachInputBytes) throw new CoachProviderError('The coaching summary is too large.');
-    if(input.includes(key)) throw new CoachProviderError('Remove credentials from your message.');
+    if(new TextEncoder().encode(input).length>coachInputBytes) throw new CoachProviderError('The coaching summary is too large.',rejectedCharge);
+    if(input.includes(key)) throw new CoachProviderError('Remove credentials from your message.',rejectedCharge);
     const raw=await request('chat/completions',128_000,signal,{
       model:selection.model,max_tokens:outputTokens,stream:Boolean(onDelta),
       messages:[{role:'system',content:system},...messages],
@@ -175,10 +180,10 @@ export function openRouter(key:string,transport=fetch,timeout=20_000):CoachProvi
     const parsed=completionSchema.safeParse(raw);
     if(!parsed.success||parsed.data.model!==selection.model) throw new CoachProviderError('OpenRouter returned an invalid coaching response. Retry the message or choose a different model.');
     const {usage,choices}=parsed.data;
-    if(choices[0].finish_reason==='length') throw new CoachProviderError('The model ran out of room for its answer. Retry with a narrower question.');
+    if(choices[0].finish_reason==='length') throw new CoachProviderError('The model ran out of room for its answer. Retry with a narrower question.',reportedCharge(usage));
     const text=choices[0].message.content;
-    if(new TextEncoder().encode(text).length>6000) throw new CoachProviderError('OpenRouter returned an oversized coaching response.');
-    return {text,promptTokens:usage.prompt_tokens,completionTokens:usage.completion_tokens,costMicros:Math.ceil(usage.cost*1_000_000)};
+    if(new TextEncoder().encode(text).length>6000) throw new CoachProviderError('OpenRouter returned an oversized coaching response.',reportedCharge(usage));
+    return {text,...reportedCharge(usage)};
   }
   return {
     async test(signal){
@@ -256,12 +261,12 @@ export function openRouter(key:string,transport=fetch,timeout=20_000):CoachProvi
     },
     async plan(selection,system,messages,nativeTools,signal){
       const instruction=nativeTools?
-        'This is planning only. Call the tools needed for the latest message, especially for questions about the athlete’s own records. If none are needed, make no calls. Request up to four operations together. Do not narrate the plan.' :
-        'Return only JSON: {"operations":[{"name":"tool name","arguments":{}}]}. Use up to four operations, or an empty list if no tool is needed. Tool schemas: '+JSON.stringify(coachTools);
+        'Call the tools needed for the latest message. For personal training questions retrieve evidence now. Request up to four operations. If no evidence is needed, answer the athlete directly in this response. If calling tools, make the calls without narrating.' :
+        'Return only JSON: {"operations":[{"name":"tool name","arguments":{}}]}. For questions about recorded fitness, retrieve evidence now with up to four operations. If no evidence is needed, return {"operations":[],"answer":"Your direct reply to the athlete"}. Tool schemas: '+JSON.stringify(coachTools);
       const planningSystem=system+'\n'+instruction;
       const input=[planningSystem,...messages.map(row=>row.content)].join('');
       if(input.includes(key)||new TextEncoder().encode(input).length>coachInputBytes){
-        throw new CoachProviderError('The coaching request exceeded the privacy or size limit.');
+        throw new CoachProviderError('The coaching request exceeded the privacy or size limit.',rejectedCharge);
       }
       const raw=await request('chat/completions',128_000,signal,{
         model:selection.model,max_tokens:outputTokens,provider:routing(selection),
@@ -273,25 +278,25 @@ export function openRouter(key:string,transport=fetch,timeout=20_000):CoachProvi
         role:z.literal('assistant'),content:z.string().max(6000).nullish(),
         tool_calls:z.array(nativeCall).max(4).optional(),
       })})])}).safeParse(raw);
-      const invalid=()=>new CoachProviderError('The selected model could not plan this request. Try again or choose a different model.');
+      const invalid=(charge?:Omit<Answer,'text'>)=>new CoachProviderError('The selected model could not plan this request. Try again or choose a different model.',charge);
       if(!parsed.success||parsed.data.model!==selection.model) throw invalid();
       const {usage,choices}=parsed.data;
+      const charge=reportedCharge(usage);
       const {tool_calls,content}=choices[0].message;
       const calls=tool_calls??[];
-      if(choices[0].finish_reason==='length') throw new CoachProviderError('The model could not finish planning. Retry with a narrower question.');
+      if(choices[0].finish_reason==='length') throw new CoachProviderError('The model could not finish planning. Retry with a narrower question.',charge);
       if((!nativeTools&&calls.length)||(choices[0].finish_reason==='tool_calls'&&!calls.length)||
-        new Set(calls.map(call=>call.id)).size!==calls.length) throw invalid();
+        new Set(calls.map(call=>call.id)).size!==calls.length) throw invalid(charge);
       let plan;
       try{
-        const value=nativeTools?{operations:calls.map(call=>({
+        const value=nativeTools?{answer:!calls.length&&content?.trim()&&content.trim().length<=1000?content.trim():undefined,operations:calls.map(call=>({
           name:call.function.name,arguments:JSON.parse(call.function.arguments),
         }))}:JSON.parse((content??'').trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
         plan=coachPlan.parse(value);
-      }catch{throw invalid();}
+      }catch{throw invalid(charge);}
       const validatedCalls=calls.map((call,index)=>({...call,function:{name:call.function.name,
         arguments:JSON.stringify(plan.operations[index].arguments)}}));
-      return {calls:validatedCalls,plan,promptTokens:usage.prompt_tokens,completionTokens:usage.completion_tokens,
-        costMicros:Math.ceil(usage.cost*1_000_000)};
+      return {calls:validatedCalls,plan,...charge};
     },
   };
 }

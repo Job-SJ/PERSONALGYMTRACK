@@ -4,10 +4,11 @@ import {coachPersonality} from './coach-personality';
 import {taggedUsernames} from './coach-partners';
 import {maxMealText,type MealPreview} from './meal-preview';
 
-export const chatConsent='I agree that OpenRouter and the selected AI provider process my typed messages, recent chat history, and summarized fitness records. GymTrack stores my conversations until I delete them. My OpenRouter workspace has prompt and response logging disabled.';
+export const chatConsent='I agree that OpenRouter and the selected AI provider process my typed messages, recent chat history and relevant fitness records, including exercise names, sets, reps and weights. GymTrack stores my conversations until I delete them. My OpenRouter workspace has prompt and response logging disabled.';
 export const chatSuggestions=['What changed in my training this month?','Who do I usually train with?','Which lifts have improved most?'];
 const uuid=z.uuid();
 const prompt=z.string().trim().min(1).max(1800);
+const timezone=z.string().min(1).max(80).optional();
 export const chatSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('conversations')}),
   z.object({action:z.literal('conversation'),id:uuid}),
@@ -16,8 +17,8 @@ export const chatSchema=z.discriminatedUnion('action',[
   z.object({action:z.literal('delete-chat'),id:uuid}),
   z.object({action:z.literal('chat-consent'),consent:z.literal(true)}),
   z.object({action:z.literal('send'),id:uuid,turn:uuid,prompt,mealDraft:uuid.optional(),
-    mealDescription:z.string().trim().max(maxMealText).optional(),stream:z.boolean().default(false)}),
-  z.object({action:z.literal('retry'),id:uuid,turn:uuid,stream:z.boolean().default(false)}),
+    mealDescription:z.string().trim().max(maxMealText).optional(),stream:z.boolean().default(false),timezone}),
+  z.object({action:z.literal('retry'),id:uuid,turn:uuid,stream:z.boolean().default(false),timezone}),
 ]);
 export type ChatCommand=z.input<typeof chatSchema>;
 export type Conversation={id:string;title:string;updated_at:string};

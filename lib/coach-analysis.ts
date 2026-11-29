@@ -83,8 +83,10 @@ export function planCoachAnalysis(prompt:string,previous:string,today:string,rou
 const average=(values:number[])=>values.length?round(sum(values)/values.length):null;
 const round=(value:number)=>Math.round(value*10)/10;
 const trainingClock=new Intl.DateTimeFormat('en',{timeZone:zone,weekday:'short',hour:'2-digit',hourCycle:'h23'});
-export function trainingEvidence(workouts:Workout[],templates:Map<string,Template>,query:AnalyticalQuery,capped:boolean,firstTrackedDay?:string){
-  const dateKeys=workouts.map(row=>dayKey(row.started_at)).sort();
+export function trainingEvidence(workouts:Workout[],templates:Map<string,Template>,query:AnalyticalQuery,capped:boolean,firstTrackedDay?:string,
+  localDay=dayKey,timezone=zone){
+  const dateKeys=workouts.map(row=>localDay(row.started_at)).sort();
+  const clock=timezone===zone?trainingClock:new Intl.DateTimeFormat('en',{timeZone:timezone,weekday:'short',hour:'2-digit',hourCycle:'h23'});
   const first=firstTrackedDay??dateKeys[0];
   const start=first&&query.from&&query.from>first?query.from:first;
   const weeks=!capped&&start&&start<=query.through?(Date.parse(query.through)-Date.parse(start)+86400000)/604800000:null;
@@ -94,7 +96,7 @@ export function trainingEvidence(workouts:Workout[],templates:Map<string,Templat
   const days:Record<string,number>={};
   const hours:Record<string,number>={};
   for(const workout of workouts){
-    const parts=trainingClock.formatToParts(new Date(workout.started_at));
+    const parts=clock.formatToParts(new Date(workout.started_at));
     const weekday=parts.find(part=>part.type==='weekday')!.value;
     const hour=parts.find(part=>part.type==='hour')!.value;
     days[weekday]=(days[weekday]??0)+1;
@@ -123,7 +125,7 @@ export function trainingEvidence(workouts:Workout[],templates:Map<string,Templat
     workoutsWithRoutine:workouts.filter(row=>row.routine_id).length,
     workoutsWithSuperset:workouts.filter(row=>row.workout_exercises.some(exercise=>exercise.superset_id!=null)).length,
     mappedVolumeKg:volumes.length?round(sum(volumes)):null,mappedVolumeKgPerWeek:weeks&&volumes.length?round(sum(volumes)/weeks):null,
-    workoutsWithMappedVolume:volumes.length,reps,days,hours,timezone:zone,muscles,split,
+    workoutsWithMappedVolume:volumes.length,reps,days,hours,timezone,muscles,split,
     exercises:[...exerciseFrequency].sort((a,b)=>b[1].size-a[1].size).slice(0,6)
       .map(([id,sessions],index)=>({exercise:liftLabel(templates.get(id)?.title??'',index+1),sessions:sessions.size}))};
 }
@@ -148,7 +150,7 @@ export function exerciseMatches(title:string,query:string){
       (word.length>candidate.length?word.slice(index+1)===candidate.slice(index):word.slice(index)===candidate.slice(index+1));
   }))&&words(query).length>0;
 }
-export function strengthEvidence(workouts:Workout[],templates:Map<string,Template>,current:string,weights:Measurement[]=[],previous='',filter?:{exercise?:string;reps?:number;cohort?:Set<string>}){
+export function strengthEvidence(workouts:Workout[],templates:Map<string,Template>,current:string,weights:Measurement[]=[],previous='',filter?:{exercise?:string;reps?:number;cohort?:Set<string>},localDay=dayKey){
   const prior=followUpPattern.test(current)?previous:'';
   const focus=[current,prior].map(text=>text.match(liftPattern)?.[1].toLowerCase().replace(/^bench$/,'bench press')).find(Boolean);
   const phrase=(value:string)=>' '+value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
@@ -171,9 +173,9 @@ export function strengthEvidence(workouts:Workout[],templates:Map<string,Templat
     const sessions=groups.get(exercise.template_id)??new Map();
     const existing=sessions.get(workout.id);
     const maxWeight=Math.max(existing?.maxWeight??0,heaviest);
-    if(!existing||kg>existing.kg) sessions.set(workout.id,{day:dayKey(workout.started_at),kg,
+    if(!existing||kg>existing.kg) sessions.set(workout.id,{day:localDay(workout.started_at),kg,
       minutes:(Date.parse(workout.ended_at)-Date.parse(workout.started_at))/60000,maxWeight,
-      relative:weights.length&&kg?relativeStrength(kg,workout.started_at,weights):null});
+      relative:weights.length&&kg?relativeStrength(kg,localDay(workout.started_at),weights):null});
     else if(existing) existing.maxWeight=maxWeight;
     groups.set(exercise.template_id,sessions);
   }
@@ -211,8 +213,8 @@ export function strengthEvidence(workouts:Workout[],templates:Map<string,Templat
     exercises:[...new Set([...byChange.slice(0,2),...byChange.slice(-2),...results.sort((a,b)=>b.sessions-a.sessions)])].slice(0,8)};
 }
 
-export function partnerReply(workouts:PartnerWorkout[],query:AnalyticalQuery,prompt:string,previous:string){
-  const {partners,duration}=discoverPartners(workouts);
+export function partnerReply(workouts:PartnerWorkout[],query:AnalyticalQuery,prompt:string,previous:string,localDay=dayKey){
+  const {partners,duration}=discoverPartners(workouts,localDay);
   const dutch=/\b(wie|hoe|wanneer|met wie|vaak|trainde|trainingspartner|vergelijk|samen|mijn)\b/i.test(prompt);
   const requested=taggedUsernames(prompt);
   if(!requested.size&&followUpPattern.test(prompt)){
@@ -222,7 +224,7 @@ export function partnerReply(workouts:PartnerWorkout[],query:AnalyticalQuery,pro
   const matches=requested.size?partners.filter(row=>requested.has(row.username)):partners;
   const ranked=latest?[...matches].sort((a,b)=>b.last.localeCompare(a.last)):matches;
   const first=workouts.map(row=>row.started_at).sort()[0];
-  const dateWindow=(query.from??(first?dayKey(first):query.through))+' – '+query.through;
+  const dateWindow=(query.from??(first?localDay(first):query.through))+' – '+query.through;
   const source=dutch?`Bekeken: ${workouts.length} trainingen · ${dateWindow}`:`Reviewed ${workouts.length} workouts · ${dateWindow}`;
   if(!ranked.length) return {
     text:dutch?'Ik vond geen passende @tags in je trainingsnotities.':'I found no matching @mentions in your workout notes.',

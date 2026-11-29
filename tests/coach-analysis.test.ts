@@ -5,6 +5,17 @@ import {discoverPartners,taggedUsernames,type PartnerWorkout} from '../lib/coach
 import {coachReadiness,recommendCoachModels} from '../lib/coach-setup';
 import type {CoachModel} from '../lib/coach-provider';
 import type {Workout,Template} from '../lib/model';
+import {coachCalendar} from '../lib/coach-calendar';
+
+it('uses the athlete’s local day and DST-aware workout boundaries',()=>{
+  const newYork=coachCalendar('America/New_York');
+  expect(newYork.dayKey('2026-03-08T02:00:00Z')).toBe('2026-03-07');
+  expect(newYork.midnight('2026-03-08')).toBe('2026-03-08T05:00:00.000Z');
+  expect(newYork.midnight('2026-03-09')).toBe('2026-03-09T04:00:00.000Z');
+  const kiritimati=coachCalendar('Pacific/Kiritimati');
+  expect(kiritimati.dayKey('2026-03-08T14:00:00Z')).toBe('2026-03-09');
+  expect(kiritimati.midnight('2026-03-09')).toBe('2026-03-08T10:00:00.000Z');
+});
 
 const today='2026-11-28';
 const partner=(id:string,day:string,notes:string|null=null)=>{

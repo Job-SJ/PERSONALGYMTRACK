@@ -159,6 +159,27 @@ test('Coach completes a streamed Dutch training review after a native tool pream
   expect((await history.json()).turns).toEqual([events.at(-1).turn]);
 });
 
+test('Coach greets naturally and retrieves sets and comparable history through the production API',async({request})=>{
+  for(const owner of [userOne,userTwo]){
+    const id=randomUUID();
+    const headers={Authorization:'Bearer '+accessToken(owner)};
+    expect((await request.post('/api/coach',{headers,data:{action:'new-chat',id}})).ok()).toBe(true);
+    const send=(prompt:string,turn=randomUUID())=>request.post('/api/coach',{headers,data:{action:'send',id,turn,prompt,
+      timezone:owner===userTwo?'Pacific/Kiritimati':undefined}});
+    const greetingId=randomUUID();
+    const greeting=await send('hee coach, alles chill?',greetingId);
+    expect(greeting.status()).toBe(200);
+    const greeted=(await greeting.json()).turn;
+    expect(greeted.answer).toBe(owner===userTwo?'Hee Sam, alles chill!':'Hee, alles chill!');
+    expect((await (await send('hee coach, alles chill?',greetingId)).json()).turn).toEqual(greeted);
+    const response=await send('yo wat deed ik bij mn laatste training, ook vergeleken met daarvoor?');
+    expect(response.status()).toBe(200);
+    expect((await response.json()).turn.answer).toMatch(owner===userTwo?
+      /76 minuten.*7 oefeningen.*Bench Press.*5 × 90 kg.*88 kg/:
+      /60 minuten.*Bench Press.*5 × 90 kg.*450 kg volume.*88 kg/);
+  }
+});
+
 test('Coach renders the verified answer and hides tool orchestration in the web chat',async({page})=>{
   await page.goto('/login');
   await page.getByLabel('Email').fill('one@example.invalid');
@@ -180,7 +201,7 @@ test('Coach returns actionable stream errors for failed tools, unfinished answer
     [userOne,'How noisy is the dated scale sample?',/could not load.*retry/i],
     [userOne,'Could you scan the big picture?',/stopped before answering.*retry/i],
     [userOne,'What about recovery week structure?',/ran out of room.*narrower/i],
-    [budgetUser,'Which lifts should I focus on?',/monthly usage limit/i],
+    [budgetUser,'Which lifts should I focus on?',/remaining monthly Coach budget/i],
   ] as const){
     const id=randomUUID();
     const headers={Authorization:'Bearer '+accessToken(owner)};

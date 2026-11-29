@@ -13,13 +13,13 @@ export function taggedUsernames(text:string){
   return new Set([...text.replace(email,' ').matchAll(tag)].map(match=>match[1].toLowerCase()));
 }
 
-export function discoverPartners(workouts:PartnerWorkout[]){
+export function discoverPartners(workouts:PartnerWorkout[],localDay=dayKey){
   const partners=new Map<string,string[]>();
   const duration={labelled:{count:0,total:0},unlabelled:{count:0,total:0}};
   for(const workout of workouts){
     const usernames=taggedUsernames(workout.notes??'');
     if(usernames.size){
-      const day=dayKey(workout.started_at);
+      const day=localDay(workout.started_at);
       for(const username of usernames){
         const dates=partners.get(username)??[];
         dates.push(day);
