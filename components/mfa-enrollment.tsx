@@ -10,7 +10,7 @@ export function MfaEnrollment({backup=false,nl=false}:{backup?:boolean;nl?:boole
   const t=authCopy(nl);
   if(state?.secret) return <form className="form" action={confirm}>
     <p>{t.setupHint}</p>
-    {state.qr?.startsWith('data:image/svg+xml;')&&<Image className="auth-qr" src={state.qr} width={148} height={148} alt={t.qr} unoptimized/>}
+    {state.qr&&<Image className="auth-qr" src={state.qr} width={148} height={148} alt={t.qr} unoptimized/>}
     <code className="secret-code">{state.secret}</code>
     <input type="hidden" name="factor" value={state.id}/>
     <label>{t.code}<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required/></label>

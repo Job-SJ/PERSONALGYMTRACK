@@ -13,6 +13,10 @@ const lifecycles=new Map(devices.map((device,index)=>[device,{
   id:'a0000000-0000-4000-8000-00000000001'+index,email:'lifecycle-'+device+'@example.invalid',verified:false,password:'synthetic-password',
 }]));
 const registrations=new Map([...lifecycles.values()].map(entry=>[entry.id,entry]));
+for(const [index,device] of devices.entries()){
+  const id='d0000000-0000-4000-8000-00000000000'+index;
+  registrations.set(id,{id,email:'qr-'+device+'@example.invalid',verified:true,password:'synthetic-password'});
+}
 const pendingInvitations=new Map(devices.map((device,index)=>[
   'synthetic-invite-'+device,{id:'b0000000-0000-4000-8000-00000000000'+index,email:'invite-'+device+'@example.invalid',verified:false},
 ]));
@@ -77,7 +81,7 @@ function rows(table,id){
 }
 
 if(process.env.PGT_FIXTURE_LISTEN==='1'){
-  const setupKey='SYNTHETICKEY';
+  const setupKey='JBSWY3DPEHPK3PXP';
   const setupUri='otpauth://totp/PERSONALGYMTRACK:synthetic?secret='+setupKey+'&issuer=PERSONALGYMTRACK';
   const setupQr=readFileSync('e2e-private/synthetic-enrollment.svg','utf8');
   const server=createServer(async(request,response)=>{
@@ -135,8 +139,10 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
       }
       return send(200,account(claims.sub));
     }
-    if(url.pathname==='/auth/v1/factors'&&stateFor(claims?.sub)){
-      return send(200,{id:factorId,type:'totp',totp:{secret:setupKey,uri:setupUri,qr_code:setupQr}});
+    if(url.pathname==='/auth/v1/factors'&&(claims?.sub===unenrolledUser||stateFor(claims?.sub))){
+      const svg=claims.sub===unenrolledUser?'invalid synthetic SVG':
+        stateFor(claims.sub).email==='qr-mobile@example.invalid'?encodeURIComponent(setupQr):setupQr;
+      return send(200,{id:factorId,type:'totp',totp:{secret:setupKey,uri:setupUri,qr_code:svg+' \r\n\t'}});
     }
     if(url.pathname.endsWith('/challenge')&&(claims?.sub===userTwo||stateFor(claims?.sub))) return send(200,{id:'synthetic-challenge',expires_at:Math.floor(Date.now()/1000)+300});
     if(url.pathname.endsWith('/verify')&&(claims?.sub===userTwo||stateFor(claims?.sub))){

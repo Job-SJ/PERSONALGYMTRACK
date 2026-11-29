@@ -2,6 +2,8 @@ import {defineConfig,devices} from '@playwright/test';
 
 const executablePath=process.env.PGT_BROWSER_PATH;
 const external=process.env.PGT_PRIVATE_E2E_BASE_URL;
+// Turbopack HMR can reload the page repeatedly in the Windows workspace.
+const mode=process.env.PGT_PRIVATE_E2E_DEV==='1'?'dev --webpack':'start';
 const port=Number(process.env.PGT_PRIVATE_E2E_PORT??3141);
 const fixturePort=port-1;
 const baseURL='http://127.0.0.1:'+port;
@@ -25,6 +27,6 @@ export default defineConfig({
   webServer:external?undefined:[
     {command:`"${process.execPath}" e2e-private/fixture.mjs`,url:'http://127.0.0.1:'+fixturePort+'/health',
       env:{PGT_FIXTURE_LISTEN:'1',PGT_FIXTURE_PORT:String(fixturePort),PGT_AUTH_PUBLIC_E2E:process.env.PGT_AUTH_PUBLIC_E2E??'0'},timeout:20000},
-    {command:`"${process.execPath}" node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${port}`,url:baseURL+'/api/health',env,timeout:120000},
+    {command:`"${process.execPath}" node_modules/next/dist/bin/next ${mode} --hostname 127.0.0.1 --port ${port}`,url:baseURL+'/api/health',env,timeout:120000},
   ],
 });
