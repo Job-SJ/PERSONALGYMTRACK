@@ -36,7 +36,7 @@ export async function dataFor(client:SupabaseClient,selection?:DataSelection){
     !selection||selection.templates?read<Template>(client,'exercise_templates','id,title,type,equipment,primary_muscle,secondary_muscles','id'):[],
     !selection||selection.measurements?read<Measurement>(client,'body_measurements','id,day,kind,value,source','day','id'):[],
     !selection||selection.goals?read<Goal>(client,'goals','id,title,kind,target,deadline,status,created_at','created_at','id'):[],
-    client.from('preferences').select('theme').maybeSingle(),
+    client.from('preferences').select('theme,preferred_name').maybeSingle(),
     !selection||selection.sync?client.from('sync_state').select('cursor_at,last_error').maybeSingle():{data:null,error:null},
   ]);
   if(prefs.error) readError('preferences',prefs.error.code,'Unable to load workspace settings.');

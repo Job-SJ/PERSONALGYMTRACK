@@ -4,7 +4,7 @@ import metro from 'expo/metro-config';
 
 const directory=dirname(fileURLToPath(import.meta.url));
 const config=metro.getDefaultConfig(directory);
-config.watchFolders=[...(config.watchFolders??[]),resolve(directory,'../lib')];
+config.watchFolders=[...(config.watchFolders??[]),resolve(directory,'../lib'),resolve(directory,'../public')];
 config.resolver.nodeModulesPaths=[...(config.resolver.nodeModulesPaths??[]),resolve(directory,'node_modules')];
 const resolveRequest=config.resolver.resolveRequest;
 const reactEntry=resolve(directory,'node_modules/react/index.js');

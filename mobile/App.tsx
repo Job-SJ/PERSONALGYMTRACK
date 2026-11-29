@@ -1,13 +1,15 @@
 import {useEffect,useState} from 'react';
-import {AppState,Linking,ScrollView,StatusBar,Text,TextInput,View,useColorScheme} from 'react-native';
+import {ActivityIndicator,AppState,Image,Linking,Pressable,ScrollView,StatusBar,StyleSheet,Text,TextInput,View} from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import {WebView} from 'react-native-webview';
 import type {Session} from '@supabase/supabase-js';
+import appIcon from '../public/app-icon-192.png';
 import {authenticatorName} from '../lib/authenticator-name';
 import {authCopy} from '../lib/auth-copy';
 import {appUrl,authRedirect,consumeAuthLink,signOutLocal,supabase,validOrigin} from './session';
 import {Workspace} from './Workspace';
-import {Button,palette,ui} from './ui';
+import {authPalette,authThemeKey,Button,ui} from './ui';
 
 type Mode='login'|'register'|'reset'|'verify';
 type Assurance='auth'|'enroll'|'mfa'|'ok';
@@ -19,8 +21,8 @@ export default function App(){
 }
 
 function Gate(){
-  const scheme=useColorScheme();
-  const p=palette(scheme==='light');
+  const [theme,setTheme]=useState('dark');
+  const p=authPalette(theme);
   const nl=Intl.DateTimeFormat().resolvedOptions().locale.startsWith('nl');
   const t=authCopy(nl);
   const [settings,setSettings]=useState<AuthConfig>();
@@ -29,6 +31,7 @@ function Gate(){
   const [mode,setMode]=useState<Mode>('login');
   const [email,setEmail]=useState('');
   const [password,setPassword]=useState('');
+  const [passwordVisible,setPasswordVisible]=useState(false);
   const [code,setCode]=useState('');
   const [captcha,setCaptcha]=useState('');
   const [widget,setWidget]=useState(0);
@@ -39,6 +42,10 @@ function Gate(){
   const [notice,setNotice]=useState('');
   const [passwordRequired,setPasswordRequired]=useState(false);
   const level=session&&checked?.token===session.access_token?checked.level:undefined;
+
+  useEffect(()=>{
+    void SecureStore.getItemAsync(authThemeKey).then(value=>{if(value)setTheme(value);}).catch(()=>{});
+  },[]);
 
   useEffect(()=>{
     if(!supabase||!validOrigin(appUrl)) return;
@@ -52,9 +59,12 @@ function Gate(){
     }).catch(()=>{if(live)setNotice(t.failed);});
     const {data:{subscription}}=client.auth.onAuthStateChange((event,next)=>{
       setSession(next);
-      if(event==='PASSWORD_RECOVERY') setPasswordRequired(true);
+      if(event==='PASSWORD_RECOVERY') {
+        setPasswordVisible(false);
+        setPasswordRequired(true);
+      }
       if(event==='SIGNED_OUT'){
-        setPasswordRequired(false);setPassword('');setCode('');setEnrollment(undefined);
+        setPasswordRequired(false);setPassword('');setPasswordVisible(false);setCode('');setEnrollment(undefined);
       }
     });
     const state=AppState.addEventListener('change',value=>{if(value==='active') client.auth.startAutoRefresh();else client.auth.stopAutoRefresh();});
@@ -99,7 +109,7 @@ function Gate(){
   };
   const client=supabase;
   const leave=async()=>{await signOutLocal();setSession(null);setMode('login');};
-  const changeMode=(next:Mode)=>{setMode(next);setNotice('');setPassword('');setCaptcha('');setWidget(value=>value+1);};
+  const changeMode=(next:Mode)=>{setMode(next);setNotice('');setPassword('');setPasswordVisible(false);setCaptcha('');setWidget(value=>value+1);};
   const passwordBytes=Array.from(password).reduce((total,character)=>{
     const value=character.codePointAt(0)??0;
     return total+(value<=0x7f?1:value<=0x7ff?2:value<=0xffff?3:4);
@@ -136,23 +146,36 @@ function Gate(){
   if(!client||!validOrigin(appUrl)) return <SafeAreaView style={[ui.safe,{backgroundColor:p.bg}]}><View style={ui.content}>
     <Text style={[ui.title,{color:p.text}]}>{t.failed}</Text>
   </View></SafeAreaView>;
-  if(session&&level==='ok'&&!passwordRequired) return <Workspace key={session.user.id} session={session} signOut={leave}/>;
+  if(session&&level==='ok'&&!passwordRequired) return <Workspace key={session.user.id} session={session} signOut={leave} onTheme={setTheme}/>;
   const currentMode=mode;
   const needsPassword=currentMode==='login'||currentMode==='register';
   const title=passwordRequired?t.reset:level==='mfa'?t.mfaVerify:level==='enroll'?t.mfaSetup:
     {login:t.login,register:t.register,reset:t.reset,verify:t.verify}[currentMode];
   const text=[ui.text,{color:p.muted}];
-  const input=[ui.input,{color:p.text,borderColor:p.line,backgroundColor:p.raised}];
+  const input=[ui.input,{color:p.text,borderColor:p.line,backgroundColor:p.panel}];
+  const passwordField=(label:string,newPassword:boolean)=><View style={styles.field}>
+    <Text style={[styles.label,{color:p.text}]}>{label}</Text>
+    <View style={[styles.password,{backgroundColor:p.panel,borderColor:p.line}]}>
+      <TextInput accessibilityLabel={label} secureTextEntry={!passwordVisible} autoCapitalize="none" autoCorrect={false}
+        autoComplete={newPassword?'new-password':'current-password'} style={[input,styles.passwordInput]} value={password}
+        onChangeText={setPassword} maxLength={newPassword?72:1024}/>
+      <Pressable accessibilityRole="button" onPress={()=>setPasswordVisible(value=>!value)} style={styles.visibility}>
+        <Text style={{color:p.accent}}>{passwordVisible?t.hidePassword:t.showPassword}</Text>
+      </Pressable>
+    </View>
+  </View>;
   return <SafeAreaView style={[ui.safe,{backgroundColor:p.bg}]}>
-    <StatusBar barStyle={scheme==='light'?'dark-content':'light-content'}/>
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{flexGrow:1,justifyContent:'center',padding:20}}>
-      <View style={[ui.content,{width:'100%',maxWidth:400,alignSelf:'center',backgroundColor:p.panel,borderColor:p.line,borderWidth:1,borderRadius:13,padding:24}]}>
-      <Text style={{color:p.accent,fontSize:12,fontWeight:'700',letterSpacing:1.5}}>PERSONALGYMTRACK</Text>
-      <Text accessibilityRole="header" style={[ui.title,{color:p.text}]}>{title}</Text>
+    <StatusBar barStyle={theme==='light'?'dark-content':'light-content'}/>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
+      <View style={styles.brand}>
+        <Image source={appIcon} style={styles.logo} alt="" accessible={false}/>
+        <Text style={styles.wordmark}>PERSONAL<Text style={styles.wordmarkAccent}>GYM</Text>TRACK</Text>
+      </View>
+      <View style={styles.form}>
+      <Text accessibilityRole="header" style={[styles.title,{color:p.text}]}>{title}</Text>
       {notice&&<Text accessibilityLiveRegion="polite" style={text}>{notice}</Text>}
-      {session&&level===undefined&&!passwordRequired?null:passwordRequired&&session?<>
-        <TextInput accessibilityLabel={t.newPassword} secureTextEntry autoComplete="new-password" placeholder={t.newPassword} placeholderTextColor={p.muted}
-          style={input} value={password} onChangeText={setPassword} maxLength={72}/>
+      {session&&level===undefined&&!passwordRequired?<ActivityIndicator accessibilityLabel={t.working} color={p.accent}/>:passwordRequired&&session?<>
+        {passwordField(t.newPassword,true)}
         <Text style={text}>{t.passwordHint}</Text>
         {factors.length>1&&<View style={ui.row}>{factors.map((factor,index)=>
           <Button key={factor.id} p={p} text={factor.friendly_name??t.authenticator+' '+(index+1)} accent={selected===factor.id} action={()=>setSelected(factor.id)}/>
@@ -199,10 +222,12 @@ function Gate(){
             {item==='login'?t.login:t.register}
           </Text>)}
         </View>}
-        <TextInput accessibilityLabel={t.email} placeholder={t.email} placeholderTextColor={p.muted} keyboardType="email-address" autoCapitalize="none"
-          autoComplete="email" style={input} value={email} onChangeText={setEmail} maxLength={254}/>
-        {needsPassword&&<TextInput accessibilityLabel={t.password} placeholder={t.password} placeholderTextColor={p.muted} secureTextEntry
-          autoComplete={currentMode==='register'?'new-password':'current-password'} style={input} value={password} onChangeText={setPassword} maxLength={currentMode==='register'?72:1024}/>}
+        <View style={styles.field}>
+          <Text style={[styles.label,{color:p.text}]}>{t.email}</Text>
+          <TextInput accessibilityLabel={t.email} keyboardType="email-address" autoCapitalize="none"
+            autoComplete="email" style={input} value={email} onChangeText={setEmail} maxLength={254}/>
+        </View>
+        {needsPassword&&passwordField(t.password,currentMode==='register')}
         {currentMode==='register'&&<Text style={text}>{t.passwordHint}</Text>}
         {settings?.captcha&&<WebView key={widget} containerStyle={{height:160,flex:0}} style={{backgroundColor:p.bg}} source={{uri:appUrl+'/auth/challenge'}}
           originWhitelist={[appUrl,'https://challenges.cloudflare.com']} javaScriptEnabled domStorageEnabled
@@ -213,7 +238,7 @@ function Gate(){
             if(event.nativeEvent.url===appUrl+'/auth/challenge') setCaptcha(data.length<=2048?data:'');
           }}
           onError={()=>{setCaptcha('');setNotice(t.captcha);}}/>}
-        <Button p={p} accent text={{login:t.login,register:t.register,reset:t.sendReset,verify:t.resend}[currentMode]}
+        <Button p={p} accent text={busy?t.working:{login:t.login,register:t.register,reset:t.sendReset,verify:t.resend}[currentMode]}
           disabled={busy||!settings||!email.trim()||(needsPassword&&!password)||(currentMode==='register'&&!passwordValid)||(settings.captcha&&!captcha)}
           action={()=>void operation(submit)}/>
         <View style={ui.row}>
@@ -228,3 +253,18 @@ function Gate(){
     </ScrollView>
   </SafeAreaView>;
 }
+
+const styles=StyleSheet.create({
+  scroll:{flexGrow:1},
+  brand:{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:24,paddingVertical:14,backgroundColor:'#151618'},
+  logo:{width:42,height:42,borderRadius:6},
+  wordmark:{color:'#f2f4f1',fontSize:15,fontWeight:'800',letterSpacing:-.5},
+  wordmarkAccent:{color:'#b7f557'},
+  form:{width:'100%',maxWidth:478,alignSelf:'center',paddingHorizontal:24,paddingTop:52,paddingBottom:36,gap:16},
+  title:{fontSize:36,fontWeight:'800',letterSpacing:-1.8},
+  field:{gap:8},
+  label:{fontWeight:'600',fontSize:14},
+  password:{flexDirection:'row',alignItems:'center',borderWidth:1,borderRadius:8},
+  passwordInput:{minHeight:48,flex:1,borderWidth:0,backgroundColor:'transparent'},
+  visibility:{minHeight:44,justifyContent:'center',paddingHorizontal:12},
+});

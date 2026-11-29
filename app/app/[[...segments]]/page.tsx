@@ -1,6 +1,7 @@
 import {cookies} from 'next/headers';
 import {Suspense} from 'react';
 import {localeCookie,resolveLocale} from '../../../lib/format';
+import {authCopy} from '../../../lib/auth-copy';
 import {notFound} from 'next/navigation';
 import {session} from '../../../lib/supabase';
 import {credentialsConfigured,integrationCredentials} from '../../../lib/integration-credentials';
@@ -49,6 +50,7 @@ export default async function Page({params,searchParams}:{params:Promise<{segmen
     tab==='integrations'?integrationCredentials({client,user},'hevy').connected().catch(()=>false):false,
   ]);
   const locale=resolveLocale(jar.get(localeCookie)?.value);
+  const t=authCopy(locale==='nl-NL');
   const data={...raw,locale,templates:new Map(raw.templates.map(t=>[t.id,t]))};
   const days=rangeValue(query.days);
   const syncAt=raw.sync?.cursor_at??null;
@@ -58,6 +60,7 @@ export default async function Page({params,searchParams}:{params:Promise<{segmen
     return <Shell theme={theme}><AthleteExperiences active={athlete} data={{...data,today}} query={query} theme={theme}/></Shell>;
   }
   return <Shell theme={theme}>{query.status&&<div className="notice" role="status">{query.status.slice(0,200)}</div>}
+    {tab===''&&!raw.prefs?.preferred_name&&<Link className="quiet profile-entry" href="/app/account">{t.personalize}</Link>}
     {tab===''?<Dashboard {...data} days={days} intelligence={intelligence} today={today} updatedAt={updatedAt} syncAt={syncAt} diary={diary}
       nutrition={<>{diary&&<Suspense fallback={null}><NutritionSummary diary={diary} locale={locale}/></Suspense>}
         {credentialsConfigured()&&<section className="panel dashboard-nutrition"><div><h2>Coach</h2><p className="muted">Reflect on your recorded training week.</p></div><Link className="quiet" href="/app/coach">Open Coach</Link></section>}</>}/>:

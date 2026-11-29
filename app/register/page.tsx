@@ -1,3 +1,4 @@
+import {AuthSubmit} from '../../components/auth-controls';
 import Link from 'next/link';
 import {register} from '../actions';
 import {registrationAvailability} from '../../lib/supabase';
@@ -17,7 +18,7 @@ export default async function Register({searchParams}:{searchParams:Promise<{sta
     <form className="form" action={register}>
       <AuthFields password="new"/>
       {status&&<p role="alert">{status==='captcha'?t.captcha:status==='invalid'?t.passwordLength:t.registrationFailed}</p>}
-      <button className="button">{t.register}</button>
+      <AuthSubmit pendingLabel={t.working}>{t.register}</AuthSubmit>
     </form>
   </AuthFrame>;
 }

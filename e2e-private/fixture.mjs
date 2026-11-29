@@ -7,14 +7,16 @@ export const userTwo='20000000-0000-4000-8000-000000000002';
 export const budgetUser='70000000-0000-4000-8000-000000000007';
 export const unverifiedUser='80000000-0000-4000-8000-000000000008';
 export const unenrolledUser='90000000-0000-4000-8000-000000000009';
-const lifecycleUser='a0000000-0000-4000-8000-000000000010';
-const lifecycle={verified:false,enrolled:false,password:'synthetic-password',deleted:false};
-const registrations=new Map();
-const pendingInvitations=new Map(['desktop','mobile'].map((device,index)=>[
+const devices=['desktop','mobile'];
+const lifecycles=new Map(devices.map((device,index)=>[device,{
+  id:'a0000000-0000-4000-8000-00000000001'+index,email:'lifecycle-'+device+'@example.invalid',verified:false,password:'synthetic-password',
+}]));
+const registrations=new Map([...lifecycles.values()].map(entry=>[entry.id,entry]));
+const pendingInvitations=new Map(devices.map((device,index)=>[
   'synthetic-invite-'+device,{id:'b0000000-0000-4000-8000-00000000000'+index,email:'invite-'+device+'@example.invalid',verified:false},
 ]));
 for(const entry of pendingInvitations.values()) registrations.set(entry.id,entry);
-const stateFor=id=>id===lifecycleUser?lifecycle:registrations.get(id);
+const stateFor=id=>registrations.get(id);
 const factorId='30000000-0000-4000-8000-000000000003';
 const secret='synthetic fixture signing material';
 const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam',year:'numeric',month:'2-digit',day:'2-digit'});
@@ -29,6 +31,7 @@ const coachConversations=new Map();
 const coachTurns=new Map();
 const confirmedFoods=new Map();
 const signupAttempts=new Map();
+const preferences=new Map();
 const account=(id)=>({id,aud:'authenticated',role:'authenticated',email:stateFor(id)?.email??(id===userOne?'one@example.invalid':'two@example.invalid'),created_at:created,
   email_confirmed_at:id===unverifiedUser||stateFor(id)?.verified===false?null:created,
   app_metadata:{provider:'email'},user_metadata:{},factors:id===unenrolledUser||(stateFor(id)&&!stateFor(id).enrolled)?[]:factors});
@@ -51,7 +54,7 @@ function signIn(id,aal){
 }
 function rows(table,id){
   const isOne=id===userOne;
-  if(table==='preferences') return [{theme:isOne?'dark':'light'}];
+  if(table==='preferences') return [preferences.get(id)??{theme:id===userTwo?'light':'dark'}];
   if(table==='exercise_templates') return [template];
   if(table==='sync_state') return [];
   if(table==='nutrition_entries') return [...(isOne?entries:[]),...[...confirmedFoods.values()].filter(row=>row.user_id===id)];
@@ -95,8 +98,7 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
     }
     if(url.pathname==='/auth/v1/token'&&url.searchParams.get('grant_type')==='password'){
       const registration=[...registrations.values()].find(row=>row.email===body.email);
-      const id=registration?.id??(body.email==='two@example.invalid'?userTwo:body.email==='unenrolled@example.invalid'?unenrolledUser:
-        body.email==='lifecycle@example.invalid'?lifecycleUser:userOne);
+      const id=registration?.id??(body.email==='two@example.invalid'?userTwo:body.email==='unenrolled@example.invalid'?unenrolledUser:userOne);
       const state=stateFor(id);
       if(body.password!==(state?state.password:'synthetic-password')||
         (state&&(!state.verified||state.deleted))) return send(400,{message:'Invalid credentials'});
@@ -109,16 +111,18 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
         registration.verified=true;
         return send(200,signIn(registration.id,'aal1'));
       }
-      if(body.token_hash==='synthetic-confirm-lifecycle'&&body.type==='email'&&!lifecycle.verified){
+      const lifecycle=typeof body.token_hash==='string'?lifecycles.get(body.token_hash.split('-').at(-1)):undefined;
+      const address=lifecycle?.email.split('@')[0];
+      if(lifecycle&&body.token_hash==='synthetic-confirm-'+address&&body.type==='email'&&!lifecycle.verified){
         lifecycle.verified=true;
-        return send(200,signIn(lifecycleUser,'aal1'));
+        return send(200,signIn(lifecycle.id,'aal1'));
       }
-      if(body.token_hash==='synthetic-recovery-lifecycle'&&body.type==='recovery') return send(200,signIn(lifecycleUser,'aal1'));
+      if(lifecycle?.verified&&!lifecycle.deleted&&body.token_hash==='synthetic-recovery-'+address&&body.type==='recovery') return send(200,signIn(lifecycle.id,'aal1'));
       return send(403,{code:'otp_expired',message:'Expired token'});
     }
     if(url.pathname==='/auth/v1/user'){
-      if(!claims||(claims.sub===lifecycleUser&&lifecycle.deleted)) return send(401,{message:'Invalid session'});
-      const state=stateFor(claims.sub);
+      const state=stateFor(claims?.sub);
+      if(!claims||state?.deleted) return send(401,{message:'Invalid session'});
       if(state&&request.method==='PUT'){
         if(state.enrolled&&claims.aal!=='aal2') return send(401,{code:'insufficient_aal',message:'Authenticator required'});
         state.password=body.password;
@@ -170,8 +174,8 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
         return send(200,[]);
       }
       if(!claims||claims.aal!=='aal2'||[unverifiedUser,unenrolledUser].includes(claims.sub)) return send(403,{code:'42501',message:'Access denied'});
-      if(table==='rpc'&&url.pathname.endsWith('/delete_my_account')&&claims.sub===lifecycleUser){
-        lifecycle.deleted=true;
+      if(table==='rpc'&&url.pathname.endsWith('/delete_my_account')&&stateFor(claims.sub)?.email.startsWith('lifecycle-')){
+        stateFor(claims.sub).deleted=true;
         return send(200,true);
       }
       if(table==='body_measurements'&&filters.get('day')==='gte.2020-01-02') return send(503,{message:'Synthetic tool failure'});
@@ -182,6 +186,11 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
           const key=row.user_id+':'+row.id;
           if(!confirmedFoods.has(key)) confirmedFoods.set(key,{...row,created_at:created});
         }
+        return send(201,[]);
+      }
+      if(table==='preferences'&&request.method==='POST'){
+        if(body.user_id!==claims.sub) return send(403,{code:'42501',message:'Access denied'});
+        preferences.set(claims.sub,{...rows(table,claims.sub)[0],...body});
         return send(201,[]);
       }
       if(table==='coach_conversations'){

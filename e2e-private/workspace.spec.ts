@@ -51,7 +51,7 @@ test('editable meal preview writes only after confirmation',async({page,request}
   }
   await page.goto('/login');
   await page.getByLabel('Email').fill('one@example.invalid');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await expect(page).toHaveURL(/\/app$/);
   await page.route('**/api/mobile',async route=>{
@@ -161,7 +161,7 @@ test('Coach completes a streamed Dutch training review after a native tool pream
 test('Coach renders the verified answer and hides tool orchestration in the web chat',async({page})=>{
   await page.goto('/login');
   await page.getByLabel('Email').fill('one@example.invalid');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await expect(page).toHaveURL(/\/app$/);
   await page.goto('/app/coach');
@@ -217,7 +217,7 @@ test('Coach prepares and revises a meal in chat before any diary write',async({p
   const before=await diary();
   await page.goto('/login');
   await page.getByLabel('Email').fill('one@example.invalid');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await expect(page).toHaveURL(/\/app$/);
   await page.goto('/app/coach');
@@ -250,7 +250,7 @@ test('signed-in dashboard, integrated Coach and notification center fit the view
   const email=info.project.name==='desktop'?'one@example.invalid':'two@example.invalid';
   await page.goto('/login');
   await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   if(email==='two@example.invalid'){
     await expect(page.getByRole('heading',{name:'Verify your sign-in'})).toBeVisible();
@@ -286,7 +286,7 @@ for(const theme of ['dark','light']) test(`Coach setup and free-text follow-ups 
   const email=theme==='dark'?'one@example.invalid':'two@example.invalid';
   await page.goto('/login');
   await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   if(theme==='light'){
     await page.getByLabel('Authenticator code').fill('123456');
@@ -426,7 +426,7 @@ for(const theme of ['dark','light']) test(`Coach setup and free-text follow-ups 
 test('an existing account without TOTP must enroll before opening private routes',async({page})=>{
   await page.goto('/login');
   await page.getByLabel('Email address').fill('unenrolled@example.invalid');
-  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await expect(page.getByRole('heading',{name:'Set up two-step verification'})).toBeVisible();
   await page.goto('/app/nutrition');
@@ -444,28 +444,51 @@ test('an expired confirmation link offers a fresh email and invite mode hides re
 });
 
 test('verification, enrollment, MFA-protected password reset and account deletion',async({page},info)=>{
-  test.skip(info.project.name!=='desktop','The synthetic lifecycle account is used once.');
-  await page.goto('/auth/confirm?type=email&token_hash=synthetic-confirm-lifecycle');
+  await page.setViewportSize(info.project.name==='mobile'?{width:390,height:844}:{width:1440,height:960});
+  const account='lifecycle-'+info.project.name;
+  const capture=async(name:string)=>{
+    await expect(page.getByRole('main').getByRole('heading',{level:1})).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+    await page.screenshot({path:info.outputPath(name+'.png'),scale:'css',fullPage:true});
+  };
+  await page.goto('/reset');
+  await capture('password-recovery');
+  await page.goto('/auth/confirm?type=email&token_hash=synthetic-confirm-'+account);
+  await capture('confirm-email');
   await page.getByRole('button',{name:'Verify your email'}).click();
+  await capture('mfa-intro');
   await page.getByRole('button',{name:'Set up authenticator'}).click();
   await expect(page.getByText('SYNTHETICKEY')).toBeVisible();
+  await capture('mfa-enrollment');
   await page.getByLabel('Authenticator code').fill('000000');
   await page.getByRole('button',{name:'Verify code'}).click();
   await expect(page.getByRole('main').getByRole('alert')).toContainText('Try again');
   await page.getByLabel('Authenticator code').fill('123456');
   await page.getByRole('button',{name:'Verify code'}).click();
   await expect(page).toHaveURL(/\/app$/);
+  await page.getByRole('link',{name:'Make it yours'}).click();
+  await expect(page).toHaveURL(/\/app\/account$/);
+  await capture('onboarding');
+  await page.getByLabel('First name or nickname').fill('Alex');
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Saved.');
+  await expect(page.getByRole('heading',{name:'Your account'})).toBeVisible();
+  await page.getByRole('link',{name:'Set fitness goals'}).click();
+  await expect(page).toHaveURL(/\/app\/goals$/);
   await page.goto('/app/account');
   await page.getByRole('button',{name:'Sign out'}).click();
-  await page.goto('/auth/confirm?type=recovery&token_hash=synthetic-recovery-lifecycle');
+  await page.goto('/auth/confirm?type=recovery&token_hash=synthetic-recovery-'+account);
+  await capture('confirm-password-recovery');
   await page.getByRole('button',{name:'Continue'}).click();
+  await capture('new-password');
   await page.getByLabel('New password').fill('synthetic-password-updated');
   await page.getByLabel('Authenticator code').fill('123456');
   await page.getByRole('button',{name:'Save password'}).click();
   await expect(page.getByRole('status')).toContainText('Your password has changed');
-  await page.getByLabel('Email address').fill('lifecycle@example.invalid');
+  await page.getByLabel('Email address').fill(account+'@example.invalid');
   await page.getByLabel('Password',{exact:true}).fill('synthetic-password-updated');
   await page.getByRole('button',{name:'Sign in'}).click();
+  await capture('mfa-challenge');
   await page.getByLabel('Authenticator code').fill('123456');
   await page.getByRole('button',{name:'Verify code'}).click();
   await expect(page).toHaveURL(/\/app$/);
