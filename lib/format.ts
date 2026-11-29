@@ -2,6 +2,7 @@
 
 export type Locale = 'en-GB' | 'nl-NL';
 export const localeCookie = 'pgt-locale';
+export const themeCookie = 'pgt-theme';
 export const resolveLocale = (value?: string): Locale => value === 'nl-NL' ? value : 'en-GB';
 
 export function formatNumber(value: number | null | undefined, digits = 0, locale: Locale = 'en-GB') {

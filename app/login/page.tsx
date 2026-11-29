@@ -1,3 +1,4 @@
+import {AuthSubmit} from '../../components/auth-controls';
 import Link from 'next/link';
 import {login} from '../actions';
 import {configured,registrationAvailability} from '../../lib/supabase';
@@ -17,7 +18,7 @@ export default async function Login({searchParams}:{searchParams:Promise<{status
         {status==='reset'&&<p role="status">{t.resetDone}</p>}
         {status==='failed'&&<p role="alert">{t.loginFailed}</p>}
         {status==='captcha'&&<p role="alert">{t.captcha}</p>}
-        <button className="button">{t.login}</button>
+        <AuthSubmit pendingLabel={t.working}>{t.login}</AuthSubmit>
       </form>
       <nav className="auth-links">
         <Link href="/reset">{t.forgot}</Link>

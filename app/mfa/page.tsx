@@ -1,3 +1,4 @@
+import {AuthSubmit} from '../../components/auth-controls';
 import {redirect} from 'next/navigation';
 import {verifyMfa,logout} from '../actions';
 import {verifiedSession} from '../../lib/supabase';
@@ -19,7 +20,7 @@ export default async function Mfa({searchParams}:{searchParams:Promise<{status?:
         <option key={factor.id} value={factor.id}>{factor.friendly_name??t.authenticator+' '+(index+1)}</option>)}</select></label>}
       <label>{t.code}<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required/></label>
       {status&&<p role="alert">{t.failed}</p>}
-      <button className="button">{t.verifyCode}</button>
+      <AuthSubmit pendingLabel={t.working}>{t.verifyCode}</AuthSubmit>
       <small>{t.recoveryHint}</small>
     </form>:<MfaEnrollment nl={nl}/>}
     <form className="auth-links" action={logout}><button className="quiet">{t.logout}</button></form>

@@ -60,13 +60,23 @@ jobs:
       - run: npm run test:e2e
         env:
           PGT_E2E_PRODUCTION: '1'
-      - run: npm run test:e2e:private
-      - run: npm run test:e2e:private -- auth-signup.spec.ts
+      - run: npm run test:e2e:private -- --output=test-results/auth-invite
+      - run: npm run test:e2e:private -- auth-signup.spec.ts --output=test-results/auth-public
         env:
           PGT_AUTH_PUBLIC_E2E: '1'
-      - run: npm run test:e2e:private -- auth-signup.spec.ts
+      - run: npm run test:e2e:private -- auth-signup.spec.ts --output=test-results/auth-disabled
         env:
           PGT_AUTH_DISABLED_E2E: '1'
+      - name: Save synthetic authentication screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: authentication-screenshots
+          path: |
+            test-results/auth-*/auth-signup-*/*.png
+            test-results/auth-invite/workspace-verification-*/*.png
+          if-no-files-found: error
+          retention-days: 14
       - run: npm audit --audit-level=high
 
   mobile:

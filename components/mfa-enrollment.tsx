@@ -15,10 +15,11 @@ export function MfaEnrollment({backup=false,nl=false}:{backup?:boolean;nl?:boole
     <input type="hidden" name="factor" value={state.id}/>
     <label>{t.code}<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required/></label>
     {verification?.error&&<p role="alert">{t.failed}</p>}
-    <button className="button" disabled={checking}>{t.verifyCode}</button>
+    <button className="button" disabled={checking} aria-busy={checking}>{checking?t.working:t.verifyCode}</button>
   </form>;
   return <form className="form" action={action}>
-    <button className="button secondary" disabled={busy}>{backup?t.addBackup:t.setup}</button>
+    {!backup&&<p>{t.setupIntro}</p>}
+    <button className={'button'+(backup?' secondary':'')} disabled={busy} aria-busy={busy}>{busy?t.working:backup?t.addBackup:t.setup}</button>
     {state?.error&&<p role="alert">{t.failed}</p>}
   </form>;
 }

@@ -12,7 +12,7 @@ import {MobileMealPreview} from './MealPreview';
 import {portionValues,sumPortions} from '../lib/nutrition';
 import {categories,type Category} from '../lib/notification-rules';
 import {appUrl,mobileRequest,supabase} from './session';
-import {Button,palette,ui,type Palette} from './ui';
+import {authThemeKey,Button,palette,ui,type Palette} from './ui';
 
 const tabs:MobileTab[]=['Today','Nutrition','Training','Progress','Coach','Settings'];
 const project=process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
@@ -46,7 +46,7 @@ async function setPushRegistration(session:Session,enabled:boolean){
   else await SecureStore.deleteItemAsync(registrationKey);
 }
 
-export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise<void>}){
+export function Workspace({session,signOut,onTheme}:{session:Session;signOut:()=>Promise<void>;onTheme:(theme:string)=>void}){
   const scheme=useColorScheme();
   const nl=Intl.DateTimeFormat().resolvedOptions().locale.startsWith('nl');
   const t=authCopy(nl);
@@ -74,6 +74,11 @@ export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise
   const busy=Boolean(running);
   const p=palette(data?.theme==='light'||(!data&&scheme==='light'),data?.theme==='oled');
   const text={color:p.text};
+  useEffect(()=>{
+    if(!data?.theme) return;
+    onTheme(data.theme);
+    void SecureStore.setItemAsync(authThemeKey,data.theme).catch(()=>{});
+  },[data?.theme,onTheme]);
   useEffect(()=>{
     const controller=new AbortController();
     void mobileRequest<MobileOverview>(session,'/api/mobile',undefined,controller.signal).then(setData)
@@ -125,6 +130,7 @@ export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise
       {busy&&<Line p={p}>Working…</Line>}
       {!data&&tab!=='Settings'&&<Line p={p}>Connecting to your workspace…</Line>}
       {tab==='Today'&&data&&<>
+        {!data.preferredName&&<Button p={p} text={t.personalize} action={()=>setTab('Settings')}/>}
         <Panel title="Daily Intelligence" p={p}><Line p={p}>{data.summary}</Line>
           {data.headlines.map(row=><Line p={p} key={row.label}>{row.label} · {row.value}</Line>)}</Panel>
         <Panel title="Nutrition today" p={p}><Line p={p}>{data.entries.length?macros.kcal==null?`${Math.round(knownKcal)} known kcal logged.`:`${Math.round(macros.kcal)} kcal logged.`:'Your diary is open.'}</Line>
@@ -172,7 +178,7 @@ export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise
         <Panel title="Appearance" p={p}><View style={ui.row}>{(['dark','light','oled'] as const).map(theme=>
           <Button p={p} text={theme==='oled'?'OLED':theme} key={theme} accent={theme===data?.theme} disabled={busy}
             action={()=>write({action:'theme',theme},'Appearance updated.')}/>)}</View></Panel>
-        <Panel title={t.account} p={p}>
+        <Panel title={data?.preferredName?t.account:t.personalize} p={p}>
           {data&&<>
             <Input p={p} label={t.name} value={draft?.name??data.preferredName??''}
               set={name=>setDraft({name:name.slice(0,50),coach:draft?.coach??data.coachUseName})}/>

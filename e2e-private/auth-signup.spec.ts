@@ -4,6 +4,10 @@ import type {Page} from '@playwright/test';
 const publicMode=process.env.PGT_AUTH_PUBLIC_E2E==='1';
 const disabledMode=process.env.PGT_AUTH_DISABLED_E2E==='1';
 
+test.beforeEach(async({page},info)=>{
+  await page.setViewportSize(info.project.name==='mobile'?{width:390,height:844}:{width:1440,height:960});
+});
+
 async function enroll(page:Page){
   await expect(page).toHaveURL(/\/mfa$/);
   await expect(page.getByRole('heading',{name:'Set up two-step verification'})).toBeVisible();
@@ -24,10 +28,20 @@ test('closed registration explains access and an emailed invite leads to MFA',as
   await expect(page.getByText('You’ll need an invitation.',{exact:false})).toHaveCount(disabledMode?0:1);
   await page.keyboard.press('Tab');
   await expect(page.getByLabel('Email address')).toBeFocused();
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
+  await page.getByRole('button',{name:'Show password'}).click();
+  await expect(page.getByLabel('Password',{exact:true})).toHaveAttribute('type','text');
+  await page.getByRole('button',{name:'Hide password'}).click();
+  await expect(page.getByLabel('Password',{exact:true})).toHaveAttribute('type','password');
+  await page.getByLabel('Password',{exact:true}).clear();
+  await page.getByLabel('Email address').focus();
+  await page.locator('.auth-brand img').evaluate((image:HTMLImageElement)=>image.decode());
+  if(info.project.name==='desktop') await page.locator('.auth-emblem img').evaluate((image:HTMLImageElement)=>image.decode());
   await page.screenshot({path:info.outputPath('sign-in.png'),scale:'css'});
   await page.goto('/register');
   await expect(page).toHaveURL(/\/register$/);
   await expect(page.getByRole('heading',{name:disabledMode?'Registration is currently closed.':'Access by invitation'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('registration-availability.png'),scale:'css'});
   await page.getByRole('link',{name:'Sign in'}).click();
   await expect(page).toHaveURL(/\/login$/);
   const invite='/auth/confirm?type=invite&token_hash=synthetic-invite-'+info.project.name;
@@ -36,6 +50,7 @@ test('closed registration explains access and an emailed invite leads to MFA',as
     await expect(page.getByRole('heading',{name:'Registration is currently closed.'})).toBeVisible();
     return;
   }
+  await page.screenshot({path:info.outputPath('accept-invitation.png'),scale:'css'});
   await page.getByLabel('New password').fill('synthetic-password');
   await page.getByRole('button',{name:'Accept your invitation'}).click();
   await enroll(page);
@@ -47,6 +62,43 @@ test('closed registration explains access and an emailed invite leads to MFA',as
   await expect(page.getByRole('main').getByRole('alert')).toContainText('Contact the person who invited you.');
   await expect(page).not.toHaveURL(/token_hash/);
   await page.screenshot({path:info.outputPath('expired-invitation.png'),scale:'css'});
+});
+
+test('saved appearance, Dutch labels and sign-in submission feedback',async({page},info)=>{
+  test.skip(publicMode||disabledMode);
+  await page.emulateMedia({colorScheme:'light',reducedMotion:'reduce'});
+  await page.goto('/login');
+  await expect(page.locator('main')).toHaveClass(/theme-dark/);
+  await page.getByLabel('Email address').fill('one@example.invalid');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
+  let release=()=>{};
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/login',async route=>{
+    if(route.request().method()==='POST') await held;
+    await route.continue();
+  });
+  try{
+    await page.getByRole('button',{name:'Sign in'}).click();
+    const pending=page.getByRole('button',{name:'Please wait…'});
+    await expect(pending).toBeDisabled();
+    await expect(pending).toHaveAttribute('aria-busy','true');
+    await page.screenshot({path:info.outputPath('sign-in-pending.png'),scale:'css'});
+  }finally{release();}
+  await expect(page).toHaveURL(/\/app$/);
+  await page.goto('/app/settings');
+  await page.getByLabel('Theme').selectOption('light');
+  await page.getByLabel('Number and date format').selectOption('nl-NL');
+  await page.getByRole('button',{name:'Save appearance'}).click();
+  await expect(page.getByRole('status')).toContainText('Preferences saved.');
+  await page.goto('/login');
+  await expect(page.locator('main')).toHaveClass(/theme-light/);
+  await expect(page.getByRole('heading',{name:'Inloggen'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Wachtwoord tonen'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('sign-in-light-nl.png'),scale:'css'});
+  await page.goto('/app/settings');
+  await page.getByLabel('Theme').selectOption('dark');
+  await page.getByRole('button',{name:'Save appearance'}).click();
+  await expect(page.getByRole('status')).toContainText('Preferences saved.');
 });
 
 test('public registration handles rejected CAPTCHA and gives identical feedback for rapid repeats',async({page},info)=>{
