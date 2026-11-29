@@ -27,7 +27,7 @@ export function configuredSupabase(env = process.env) {
   return publicSupabase(env[urlVariable], env[keyVariable]);
 }
 
-export function registrationMode(env=process.env) {
+export function registrationMode(env:Record<string,string|undefined>=process.env) {
   const mode=env.PGT_REGISTRATION_MODE;
   return mode==='public'||mode==='disabled'?mode:'invite';
 }
