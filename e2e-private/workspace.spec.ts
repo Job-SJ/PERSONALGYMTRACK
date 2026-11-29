@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
+import {BinaryBitmap,HybridBinarizer,QRCodeReader,RGBLuminanceSource} from '@zxing/library';
 import {accessToken,budgetUser,fixturePort,unenrolledUser,unverifiedUser,userOne,userTwo} from './fixture.mjs';
 import {readChatResponse} from '../lib/coach-chat-client';
 
@@ -460,8 +461,48 @@ test('an existing account without TOTP must enroll before opening private routes
   await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
   await page.getByRole('button',{name:'Sign in'}).click();
   await expect(page.getByRole('heading',{name:'Set up two-step verification'})).toBeVisible();
+  await page.getByRole('button',{name:'Set up authenticator'}).click();
+  await expect(page.locator('.secret-code')).toHaveText('JBSWY3DPEHPK3PXP');
+  await expect(page.getByRole('img',{name:'Authenticator setup QR code'})).toHaveCount(0);
+  await expect(page.getByLabel('Authenticator code')).toBeEditable();
   await page.goto('/app/nutrition');
   await expect(page).toHaveURL(/\/mfa$/);
+});
+
+test('the enrollment screen renders a scannable Supabase QR with trailing whitespace',async({page},info)=>{
+  let enrollmentError=false;
+  page.on('pageerror',()=>{enrollmentError=true;});
+  page.on('console',message=>{
+    if(/data:image\/svg\+xml|JBSWY3DPEHPK3PXP/.test(message.text())) enrollmentError=true;
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('qr-'+info.project.name+'@example.invalid');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
+  await page.getByRole('button',{name:'Sign in'}).click();
+  await expect(page).toHaveURL(/\/mfa$/);
+  await page.getByRole('button',{name:'Set up authenticator'}).click();
+  await expect(page.locator('.secret-code')).toHaveText('JBSWY3DPEHPK3PXP');
+  const qr=page.getByRole('img',{name:'Authenticator setup QR code'});
+  await expect(qr).toBeVisible();
+  await qr.evaluate((image:HTMLImageElement)=>image.decode());
+  const screenshot=await qr.screenshot({scale:'css'});
+  const {width,height,pixels}=await page.evaluate(async(src)=>{
+    const image=new Image();
+    image.src=src;
+    await image.decode();
+    const {naturalWidth:width,naturalHeight:height}=image;
+    const canvas=document.createElement('canvas');
+    canvas.width=width;
+    canvas.height=height;
+    const context=canvas.getContext('2d')!;
+    context.drawImage(image,0,0,width,height);
+    const rgba=context.getImageData(0,0,width,height).data;
+    return {width,height,pixels:Array.from({length:width*height},(_,index)=>rgba[index*4])};
+  },'data:image/png;base64,'+screenshot.toString('base64'));
+  const bitmap=new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(Uint8ClampedArray.from(pixels),width,height)));
+  const decoded=new QRCodeReader().decode(bitmap).getText();
+  expect(decoded==='otpauth://totp/PERSONALGYMTRACK:synthetic?secret=JBSWY3DPEHPK3PXP&issuer=PERSONALGYMTRACK').toBe(true);
+  expect(enrollmentError).toBe(false);
 });
 
 test('an expired confirmation link offers a fresh email and invite mode hides registration',async({page})=>{
@@ -491,7 +532,7 @@ test('verification, enrollment, MFA-protected password reset and account deletio
   await page.getByRole('button',{name:'Verify your email'}).click();
   await capture('mfa-intro','Set up two-step verification');
   await page.getByRole('button',{name:'Set up authenticator'}).click();
-  await expect(page.getByText('SYNTHETICKEY')).toBeVisible();
+  await expect(page.locator('.secret-code')).toHaveText('JBSWY3DPEHPK3PXP');
   await page.getByRole('img',{name:'Authenticator setup QR code'}).evaluate((image:HTMLImageElement)=>image.decode());
   await capture('mfa-enrollment');
   await page.getByLabel('Authenticator code').fill('000000');

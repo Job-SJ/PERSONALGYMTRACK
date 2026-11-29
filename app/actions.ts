@@ -10,6 +10,7 @@ import {runSync} from '../lib/sync';
 import {connectHevy} from '../lib/hevy-connection';
 import {parseCsv} from '../lib/csv';
 import {authenticatorName} from '../lib/authenticator-name';
+import {normalizeMfaQr} from '../lib/mfa-qr';
 import {reserveAuthRequest} from '../lib/auth-budget';
 import {integrationCredentials} from '../lib/integration-credentials';
 
@@ -151,9 +152,13 @@ export async function enrollMfa():Promise<Enrollment> {
     const removed=await client.auth.mfa.unenroll({factorId:factor.id});
     if(removed.error) return {error:'setup'};
   }
-  const result=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(verified)});
-  if(result.error) return {error:'setup'};
-  return {id:result.data.id,secret:result.data.totp.secret,qr:result.data.totp.qr_code};
+  try{
+    const result=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(verified)});
+    if(result.error) return {error:'setup'};
+    return {id:result.data.id,secret:result.data.totp.secret,qr:normalizeMfaQr(result.data.totp.qr_code)};
+  }catch{
+    return {error:'setup'};
+  }
 }
 export async function confirmMfa(_previous:Enrollment|null,form:FormData):Promise<Enrollment> {
   const {client,user}=await verifiedSession();
