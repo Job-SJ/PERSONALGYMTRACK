@@ -446,8 +446,10 @@ test('an expired confirmation link offers a fresh email and invite mode hides re
 test('verification, enrollment, MFA-protected password reset and account deletion',async({page},info)=>{
   await page.setViewportSize(info.project.name==='mobile'?{width:390,height:844}:{width:1440,height:960});
   const account='lifecycle-'+info.project.name;
-  const capture=async(name:string)=>{
-    await expect(page.getByRole('main').getByRole('heading',{level:1})).toBeVisible();
+  const capture=async(name:string,heading?:string)=>{
+    await expect(page.getByRole('main').getByRole('heading',{level:1,name:heading,exact:true})).toBeVisible();
+    await page.locator('.auth-brand img').evaluate((image:HTMLImageElement)=>image.decode());
+    if(info.project.name==='desktop') await page.locator('.auth-emblem img').evaluate((image:HTMLImageElement)=>image.decode());
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
     await page.screenshot({path:info.outputPath(name+'.png'),scale:'css',fullPage:true});
   };
@@ -456,9 +458,10 @@ test('verification, enrollment, MFA-protected password reset and account deletio
   await page.goto('/auth/confirm?type=email&token_hash=synthetic-confirm-'+account);
   await capture('confirm-email');
   await page.getByRole('button',{name:'Verify your email'}).click();
-  await capture('mfa-intro');
+  await capture('mfa-intro','Set up two-step verification');
   await page.getByRole('button',{name:'Set up authenticator'}).click();
   await expect(page.getByText('SYNTHETICKEY')).toBeVisible();
+  await page.getByRole('img',{name:'Authenticator setup QR code'}).evaluate((image:HTMLImageElement)=>image.decode());
   await capture('mfa-enrollment');
   await page.getByLabel('Authenticator code').fill('000000');
   await page.getByRole('button',{name:'Verify code'}).click();
@@ -488,7 +491,7 @@ test('verification, enrollment, MFA-protected password reset and account deletio
   await page.getByLabel('Email address').fill(account+'@example.invalid');
   await page.getByLabel('Password',{exact:true}).fill('synthetic-password-updated');
   await page.getByRole('button',{name:'Sign in'}).click();
-  await capture('mfa-challenge');
+  await capture('mfa-challenge','Verify your sign-in');
   await page.getByLabel('Authenticator code').fill('123456');
   await page.getByRole('button',{name:'Verify code'}).click();
   await expect(page).toHaveURL(/\/app$/);
