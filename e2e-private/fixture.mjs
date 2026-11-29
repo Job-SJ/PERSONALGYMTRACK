@@ -1,6 +1,6 @@
 import {createHmac} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
-import {BarcodeFormat,QRCodeWriter} from '@zxing/library';
 
 export const fixturePort=Number(process.env.PGT_FIXTURE_PORT??(Number(process.env.PGT_PRIVATE_E2E_PORT??3141)-1));
 export const userOne='10000000-0000-4000-8000-000000000001';
@@ -22,13 +22,7 @@ const factorId='30000000-0000-4000-8000-000000000003';
 const secret='synthetic fixture signing material';
 const setupKey='SYNTHETICKEY';
 const setupUri='otpauth://totp/PERSONALGYMTRACK:synthetic?secret='+setupKey+'&issuer=PERSONALGYMTRACK';
-const setupMatrix=new QRCodeWriter().encode(setupUri,BarcodeFormat.QR_CODE,0,0,new Map());
-const setupSize=setupMatrix.getWidth();
-let setupPath='';
-for(let y=0;y<setupSize;y++) for(let x=0;x<setupSize;x++){
-  if(setupMatrix.get(x,y)) setupPath+=`M${x} ${y}h1v1h-1z`;
-}
-const setupQr=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${setupSize} ${setupSize}" shape-rendering="crispEdges"><path d="${setupPath}"/></svg>`;
+const setupQr=readFileSync(new URL('./synthetic-enrollment.svg',import.meta.url),'utf8');
 const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam',year:'numeric',month:'2-digit',day:'2-digit'});
 const today=format.format(new Date());
 const on=(offset)=>new Date(Date.parse(today)+offset*86400000).toISOString().slice(0,10);
