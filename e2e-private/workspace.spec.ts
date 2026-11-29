@@ -1,24 +1,26 @@
 import {expect,test} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {accessToken,budgetUser,userOne,userTwo} from './fixture.mjs';
+import {accessToken,budgetUser,unenrolledUser,unverifiedUser,userOne,userTwo} from './fixture.mjs';
 import {readChatResponse} from '../lib/coach-chat-client';
 
 test('native bearer authentication is isolated and checks authenticator assurance',async({request})=>{
   const noSession=await request.get('/api/mobile');
   expect(noSession.status()).toBe(401);
   const headers=(id:string,aal:string)=>({Authorization:'Bearer '+accessToken(id,aal)});
-  const one=await request.get('/api/mobile',{headers:headers(userOne,'aal1')});
+  const one=await request.get('/api/mobile',{headers:headers(userOne,'aal2')});
   expect(one.status()).toBe(200);
   expect(one.headers()['cache-control']).toContain('no-store');
   expect((await one.json()).workouts[0].title).toBe('Cedar session 1');
   expect((await request.get('/api/mobile',{headers:headers(userTwo,'aal1')})).status()).toBe(403);
+  expect((await request.get('/api/mobile',{headers:headers(unverifiedUser,'aal2')})).status()).toBe(403);
+  expect((await request.get('/api/mobile',{headers:headers(unenrolledUser,'aal2')})).status()).toBe(403);
   const two=await request.get('/api/mobile',{headers:headers(userTwo,'aal2')});
   expect(two.status()).toBe(200);
   expect((await two.json()).workouts[0].title).toBe('Maple session 1');
   expect((await request.get('/api/coach',{headers:headers(userTwo,'aal1')})).status()).toBe(403);
   expect((await request.post('/api/coach',{headers:headers(userTwo,'aal1'),data:{action:'conversations'}})).status()).toBe(403);
   expect((await request.post('/api/mobile',{headers:headers(userTwo,'aal1'),data:{action:'connect-hevy',key:'synthetic-hevy-key'}})).status()).toBe(403);
-  expect((await request.post('/api/coach',{headers:headers(userOne,'aal1'),data:{action:'send',prompt:'test'}})).status()).toBe(400);
+  expect((await request.post('/api/coach',{headers:headers(userOne,'aal2'),data:{action:'send',prompt:'test'}})).status()).toBe(400);
   expect((await request.post('/api/jobs/notifications')).status()).toBe(401);
 });
 
@@ -253,7 +255,7 @@ test('signed-in dashboard, integrated Coach and notification center fit the view
   if(email==='two@example.invalid'){
     await expect(page.getByRole('heading',{name:'Verify your sign-in'})).toBeVisible();
     await page.getByLabel('Authenticator code').fill('123456');
-    await page.getByRole('button',{name:'Verify',exact:true}).click();
+    await page.getByRole('button',{name:'Verify code',exact:true}).click();
   }
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByText('Reflect on your recorded training week.')).toBeVisible();
@@ -288,7 +290,7 @@ for(const theme of ['dark','light']) test(`Coach setup and free-text follow-ups 
   await page.getByRole('button',{name:'Sign in'}).click();
   if(theme==='light'){
     await page.getByLabel('Authenticator code').fill('123456');
-    await page.getByRole('button',{name:'Verify',exact:true}).click();
+    await page.getByRole('button',{name:'Verify code',exact:true}).click();
   }
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.locator('.workspace')).toHaveClass(new RegExp('theme-'+theme));
@@ -419,4 +421,58 @@ for(const theme of ['dark','light']) test(`Coach setup and free-text follow-ups 
   await page.getByRole('button',{name:'Confirm deletion'}).click();
   await page.getByText('Chats',{exact:true}).click();
   await expect(page.getByText('No saved chats')).toBeVisible();
+});
+
+test('an existing account without TOTP must enroll before opening private routes',async({page})=>{
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('unenrolled@example.invalid');
+  await page.getByLabel('Password').fill('synthetic-password');
+  await page.getByRole('button',{name:'Sign in'}).click();
+  await expect(page.getByRole('heading',{name:'Set up two-step verification'})).toBeVisible();
+  await page.goto('/app/nutrition');
+  await expect(page).toHaveURL(/\/mfa$/);
+});
+
+test('an expired confirmation link offers a fresh email and invite mode hides registration',async({page})=>{
+  await page.goto('/auth/confirm?type=email&token_hash=synthetic-expired-test-link');
+  await page.getByRole('button',{name:'Verify your email'}).click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('expired');
+  await expect(page.getByRole('button',{name:'Resend verification email'})).toBeVisible();
+  await page.goto('/register');
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test('verification, enrollment, MFA-protected password reset and account deletion',async({page},info)=>{
+  test.skip(info.project.name!=='desktop','The synthetic lifecycle account is used once.');
+  await page.goto('/auth/confirm?type=email&token_hash=synthetic-confirm-lifecycle');
+  await page.getByRole('button',{name:'Verify your email'}).click();
+  await page.getByRole('button',{name:'Set up authenticator'}).click();
+  await expect(page.getByText('SYNTHETICKEY')).toBeVisible();
+  await page.getByLabel('Authenticator code').fill('000000');
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText('Try again');
+  await page.getByLabel('Authenticator code').fill('123456');
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await expect(page).toHaveURL(/\/app\/account$/);
+  await page.getByRole('button',{name:'Sign out'}).click();
+  await page.goto('/auth/confirm?type=recovery&token_hash=synthetic-recovery-lifecycle');
+  await page.getByRole('button',{name:'Continue'}).click();
+  await page.getByLabel('New password').fill('synthetic-password-updated');
+  await page.getByLabel('Authenticator code').fill('123456');
+  await page.getByRole('button',{name:'Save password'}).click();
+  await expect(page.getByRole('status')).toContainText('Your password has changed');
+  await page.getByLabel('Email address').fill('lifecycle@example.invalid');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password-updated');
+  await page.getByRole('button',{name:'Sign in'}).click();
+  await page.getByLabel('Authenticator code').fill('123456');
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await expect(page).toHaveURL(/\/app$/);
+  await page.goto('/app/account');
+  await page.getByText('Delete account',{exact:true}).first().click();
+  await page.getByRole('checkbox',{name:'I want to permanently delete my account and data.'}).check();
+  await page.getByLabel('Authenticator code').fill('123456');
+  await page.getByRole('button',{name:'Delete account',exact:true}).click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto('/app/nutrition');
+  await expect(page).toHaveURL(/\/login$/);
 });

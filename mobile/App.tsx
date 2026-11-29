@@ -1,11 +1,18 @@
 import {useEffect,useState} from 'react';
 import {AppState,Linking,ScrollView,StatusBar,Text,TextInput,View,useColorScheme} from 'react-native';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
+import {WebView} from 'react-native-webview';
 import type {Session} from '@supabase/supabase-js';
+import {authenticatorName} from '../lib/authenticator-name';
+import {authCopy} from '../lib/auth-copy';
 import {appUrl,authRedirect,consumeAuthLink,signOutLocal,supabase,validOrigin} from './session';
 import {Workspace} from './Workspace';
-
 import {Button,palette,ui} from './ui';
+
+type Mode='login'|'register'|'reset'|'verify';
+type Assurance='auth'|'enroll'|'mfa'|'ok';
+type AuthConfig={configured:boolean;registration:boolean;captcha:boolean};
+type Factor={id:string;friendly_name?:string};
 
 export default function App(){
   return <SafeAreaProvider><Gate/></SafeAreaProvider>;
@@ -14,99 +21,201 @@ export default function App(){
 function Gate(){
   const scheme=useColorScheme();
   const p=palette(scheme==='light');
+  const nl=Intl.DateTimeFormat().resolvedOptions().locale.startsWith('nl');
+  const t=authCopy(nl);
+  const [settings,setSettings]=useState<AuthConfig>();
   const [session,setSession]=useState<Session|null>(null);
-  const [level,setLevel]=useState<'check'|'auth'|'mfa'|'ok'>('check');
+  const [checked,setChecked]=useState<{token:string;level:Assurance}>();
+  const [mode,setMode]=useState<Mode>('login');
   const [email,setEmail]=useState('');
   const [password,setPassword]=useState('');
   const [code,setCode]=useState('');
+  const [captcha,setCaptcha]=useState('');
+  const [widget,setWidget]=useState(0);
+  const [factors,setFactors]=useState<Factor[]>([]);
+  const [selected,setSelected]=useState('');
+  const [enrollment,setEnrollment]=useState<{id:string;secret:string}>();
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [passwordRequired,setPasswordRequired]=useState(false);
+  const [onboarding,setOnboarding]=useState(false);
+  const level=session&&checked?.token===session.access_token?checked.level:undefined;
+
   useEffect(()=>{
-    if(!supabase) return;
+    if(!supabase||!validOrigin(appUrl)) return;
     const client=supabase;
+    const controller=new AbortController();
     let live=true;
-    void client.auth.getSession().then(({data,error})=>{if(live){setSession(data.session);if(error)setNotice('Sign in again to restore access.');}});
+    void fetch(appUrl+'/api/auth/config',{signal:controller.signal,redirect:'error'}).then(async response=>{
+      if(!response.ok) throw new Error();
+      const config=await response.json();
+      if(live&&config.configured===true) setSettings(config);
+    }).catch(()=>{if(live)setNotice(t.failed);});
     const {data:{subscription}}=client.auth.onAuthStateChange((event,next)=>{
       setSession(next);
       if(event==='PASSWORD_RECOVERY') setPasswordRequired(true);
-      if(event==='SIGNED_OUT'){setPasswordRequired(false);setPassword('');setCode('');}
+      if(event==='SIGNED_OUT'){
+        setPasswordRequired(false);setPassword('');setCode('');setEnrollment(undefined);setOnboarding(false);
+      }
     });
     const state=AppState.addEventListener('change',value=>{if(value==='active') client.auth.startAutoRefresh();else client.auth.stopAutoRefresh();});
     const handle=(uri:string|null|undefined)=>{
       if(!uri||!live) return;
-      void consumeAuthLink(uri).then(type=>{if(live&&type==='recovery')setPasswordRequired(true);})
-        .catch(error=>{if(live)setNotice(error.message);});
+      void consumeAuthLink(uri).catch(()=>{if(live)setNotice(t.expired);});
     };
     const link=Linking.addEventListener('url',event=>handle(event.url));
     void Linking.getInitialURL().then(handle);
-    return ()=>{live=false;subscription.unsubscribe();state.remove();link.remove();client.auth.stopAutoRefresh();};
-  },[]);
+    return ()=>{live=false;controller.abort();subscription.unsubscribe();state.remove();link.remove();client.auth.stopAutoRefresh();};
+  },[t.expired,t.failed]);
+
   useEffect(()=>{
-    let active=true;
     if(!session||!supabase) return;
     const client=supabase;
-    void client.auth.mfa.getAuthenticatorAssuranceLevel(session.access_token).then(({data,error})=>{
-      if(!active) return;
-      if(error){setNotice('Your session could not be verified. Sign in again.');setLevel('auth');return;}
-      setLevel(data.nextLevel==='aal2'&&data.currentLevel!=='aal2'?'mfa':'ok');
-    }).catch(()=>{if(active){setNotice('Your session could not be verified.');setLevel('auth');}});
+    const token=session.access_token;
+    let active=true;
+    void (async()=>{
+      try{
+        const [user,assurance]=await Promise.all([client.auth.getUser(token),client.auth.mfa.getAuthenticatorAssuranceLevel(token)]);
+        if(!active) return;
+        if(user.error||assurance.error||!user.data.user?.email_confirmed_at){
+          setChecked({token,level:'auth'});
+          return;
+        }
+        const verified=user.data.user.factors?.filter(factor=>factor.status==='verified'&&factor.factor_type==='totp')??[];
+        setFactors(verified);
+        setSelected(verified[0]?.id??'');
+        setChecked({token,level:verified.length?(assurance.data.currentLevel==='aal2'?'ok':'mfa'):'enroll'});
+      }catch{
+        if(active){setNotice(t.failed);setChecked({token,level:'auth'});}
+      }
+    })();
     return ()=>{active=false;};
-  },[session]);
+  },[session,t.failed]);
+
   const operation=async(fn:()=>Promise<void>)=>{
     if(busy) return;
     setBusy(true);setNotice('');
-    try{await fn();}catch(error){setNotice(error instanceof Error?error.message:'Try again.');}
+    try{await fn();}catch(error){setNotice(error instanceof Error?error.message:t.failed);}
     finally{setBusy(false);}
   };
   const client=supabase;
-  const leave=async()=>{await signOutLocal();setSession(null);setLevel('auth');};
+  const leave=async()=>{await signOutLocal();setSession(null);setMode('login');setOnboarding(false);};
+  const changeMode=(next:Mode)=>{setMode(next);setNotice('');setPassword('');setCaptcha('');setWidget(value=>value+1);};
+  const passwordBytes=Array.from(password).reduce((total,character)=>{
+    const value=character.codePointAt(0)??0;
+    return total+(value<=0x7f?1:value<=0x7ff?2:value<=0xffff?3:4);
+  },0);
+  const passwordValid=password.length>=12&&passwordBytes<=72;
+  const submit=async()=>{
+    if(!client||!settings) return;
+    const address=email.trim();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new Error(t.failed);
+    const captchaToken=captcha||undefined;
+    try{
+      if(mode==='login'){
+        const result=await client.auth.signInWithPassword({email:address,password,options:{captchaToken}});
+        if(result.error) throw new Error(result.error.code==='captcha_failed'?t.captcha:t.loginFailed);
+        setPassword('');
+      }else if(mode==='register'&&settings.registration&&captchaToken){
+        const result=await client.auth.signUp({email:address,password,options:{captchaToken}});
+        if(result.data.session) await leave();
+        if(result.error?.code==='captcha_failed') throw new Error(t.captcha);
+        changeMode('verify');setNotice(t.checkEmail);
+      }else if(mode==='reset'){
+        const result=await client.auth.resetPasswordForEmail(address,{captchaToken,redirectTo:authRedirect});
+        if(result.error?.code==='captcha_failed') throw new Error(t.captcha);
+        setNotice(t.resetSent);
+      }else if(mode==='verify'){
+        const result=await client.auth.resend({type:'signup',email:address,options:{captchaToken}});
+        if(result.error?.code==='captcha_failed') throw new Error(t.captcha);
+        setNotice(t.checkEmail);
+      }
+    }finally{setCaptcha('');setWidget(value=>value+1);}
+  };
+
   if(!client||!validOrigin(appUrl)) return <SafeAreaView style={[ui.safe,{backgroundColor:p.bg}]}><View style={ui.content}>
-    <Text style={[ui.title,{color:p.text}]}>Configure your workspace</Text><Text style={[ui.text,{color:p.muted}]}>Set the public Supabase and GymTrack URLs in the Expo environment.</Text>
+    <Text style={[ui.title,{color:p.text}]}>{t.failed}</Text>
   </View></SafeAreaView>;
-  if(session&&level==='ok'&&!passwordRequired) return <Workspace key={session.user.id} session={session} signOut={leave}/>;
+  if(session&&level==='ok'&&!passwordRequired) return <Workspace key={session.user.id} session={session} signOut={leave} onboarding={onboarding}/>;
+  const currentMode=mode==='register'&&!settings?.registration?'login':mode;
+  const needsPassword=currentMode==='login'||currentMode==='register';
+  const title=passwordRequired?t.reset:level==='mfa'?t.mfaVerify:level==='enroll'?t.mfaSetup:
+    {login:t.welcome,register:t.register,reset:t.reset,verify:t.verify}[currentMode];
+  const text=[ui.text,{color:p.muted}];
+  const input=[ui.input,{color:p.text,borderColor:p.line}];
   return <SafeAreaView style={[ui.safe,{backgroundColor:p.bg}]}>
     <StatusBar barStyle={scheme==='light'?'dark-content':'light-content'}/>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={ui.content}>
       <Text style={[ui.section,{color:p.accent}]}>PERSONALGYMTRACK</Text>
-      <Text style={[ui.title,{color:p.text}]}>{session&&level==='mfa'?'Verify your sign-in':session&&passwordRequired?'Set your password':'Welcome back.'}</Text>
-      {notice&&<Text accessibilityLiveRegion="polite" style={[ui.text,{color:p.muted}]}>{notice}</Text>}
-      {session&&level==='check'?<Text style={{color:p.muted}}>Verifying your session…</Text>:session&&level==='mfa'?<>
-        <TextInput accessibilityLabel="Authenticator code" keyboardType="number-pad" autoComplete="one-time-code" placeholder="Authenticator code" maxLength={6}
-          placeholderTextColor={p.muted} style={[ui.input,{color:p.text,borderColor:p.line}]} value={code} onChangeText={setCode}/>
-        <Button p={p} accent text="Verify" disabled={busy||!/^\d{6}$/.test(code)} action={()=>void operation(async()=>{
-          const factors=await client.auth.mfa.listFactors();
-          const factor=factors.data?.totp[0];
-          if(!factor) throw new Error('Authenticator unavailable.');
-          const result=await client.auth.mfa.challengeAndVerify({factorId:factor.id,code});
-          if(result.error) throw new Error('The authenticator code could not be verified.');
-          setCode('');
+      <Text style={[ui.title,{color:p.text}]}>{title}</Text>
+      {notice&&<Text accessibilityLiveRegion="polite" style={text}>{notice}</Text>}
+      {session&&level===undefined&&!passwordRequired?null:passwordRequired&&session?<>
+        <TextInput accessibilityLabel={t.newPassword} secureTextEntry autoComplete="new-password" placeholder={t.newPassword} placeholderTextColor={p.muted}
+          style={input} value={password} onChangeText={setPassword} maxLength={72}/>
+        <Text style={text}>{t.passwordHint}</Text>
+        {factors.length>1&&<View style={ui.row}>{factors.map((factor,index)=>
+          <Button key={factor.id} p={p} text={factor.friendly_name??t.authenticator+' '+(index+1)} accent={selected===factor.id} action={()=>setSelected(factor.id)}/>
+        )}</View>}
+        {factors.length>0&&<TextInput accessibilityLabel={t.code} keyboardType="number-pad" autoComplete="one-time-code" placeholder={t.code}
+          maxLength={6} placeholderTextColor={p.muted} style={input} value={code} onChangeText={setCode}/>}
+        <Button p={p} accent text={t.savePassword} disabled={busy||!level||level==='auth'||!passwordValid||(factors.length>0&&!/^\d{6}$/.test(code))}
+          action={()=>void operation(async()=>{
+          if(factors.length&&(await client.auth.mfa.challengeAndVerify({factorId:selected,code})).error) throw new Error(t.failed);
+          if((await client.auth.updateUser({password})).error) throw new Error(t.failed);
+          await client.auth.signOut({scope:'global'});
+          await leave();setNotice(t.resetDone);
         })}/>
-      </>:session&&passwordRequired?<>
-        <TextInput accessibilityLabel="New password" secureTextEntry autoComplete="new-password" placeholder="New password" placeholderTextColor={p.muted}
-          style={[ui.input,{color:p.text,borderColor:p.line}]} value={password} onChangeText={setPassword}/>
-        <Button p={p} accent text="Save password" disabled={busy||password.length<12||password.length>72} action={()=>void operation(async()=>{
-          const result=await client.auth.updateUser({password});
-          if(result.error) throw new Error('The password could not be saved.');
-          setPassword('');setPasswordRequired(false);
-        })}/>
+      </>:session&&(level==='mfa'||level==='enroll')?<>
+        {level==='enroll'&&!enrollment?<Button p={p} accent text={t.setup} disabled={busy} action={()=>void operation(async()=>{
+          const result=await client.auth.mfa.listFactors();
+          if(result.error||result.data.totp.length) throw new Error(t.failed);
+          for(const factor of result.data.all.filter(row=>row.status==='unverified'&&row.factor_type==='totp')){
+            if((await client.auth.mfa.unenroll({factorId:factor.id})).error) throw new Error(t.failed);
+          }
+          const next=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(result.data.totp)});
+          if(next.error) throw new Error(t.failed);
+          setEnrollment({id:next.data.id,secret:next.data.totp.secret});
+        })}/>:<>
+          {enrollment&&<><Text style={text}>{t.setupHint}</Text><Text selectable style={text}>{enrollment.secret}</Text></>}
+          {level==='mfa'&&factors.length>1&&<View style={ui.row}>{factors.map((factor,index)=>
+            <Button key={factor.id} p={p} text={factor.friendly_name??t.authenticator+' '+(index+1)} accent={selected===factor.id} action={()=>setSelected(factor.id)}/>
+          )}</View>}
+          <TextInput accessibilityLabel={t.code} keyboardType="number-pad" autoComplete="one-time-code" placeholder={t.code}
+            maxLength={6} placeholderTextColor={p.muted} style={input} value={code} onChangeText={setCode}/>
+          <Button p={p} accent text={t.verifyCode} disabled={busy||!/^\d{6}$/.test(code)} action={()=>void operation(async()=>{
+            const factorId=enrollment?.id??selected;
+            if(!factorId) throw new Error(t.failed);
+            if((await client.auth.mfa.challengeAndVerify({factorId,code})).error) throw new Error(t.failed);
+            setOnboarding(Boolean(enrollment));setEnrollment(undefined);setCode('');
+          })}/>
+        </>}
+        <Text style={text}>{t.recoveryHint}</Text>
       </>:<>
-        <TextInput accessibilityLabel="Email" placeholder="Email" placeholderTextColor={p.muted} keyboardType="email-address" autoCapitalize="none" autoComplete="email"
-          style={[ui.input,{color:p.text,borderColor:p.line}]} value={email} onChangeText={setEmail}/>
-        <TextInput accessibilityLabel="Password" placeholder="Password" placeholderTextColor={p.muted} secureTextEntry autoComplete="current-password"
-          style={[ui.input,{color:p.text,borderColor:p.line}]} value={password} onChangeText={setPassword}/>
-        <Button p={p} accent text="Sign in" disabled={busy||!email.trim()||!password} action={()=>void operation(async()=>{
-          setLevel('check');
-          const result=await client.auth.signInWithPassword({email:email.trim(),password});
-          if(result.error) throw new Error('Sign-in could not be completed.');
-          setPassword('');
-        })}/>
-        <Button p={p} text="Send password reset link" disabled={busy||!email.trim()} action={()=>void operation(async()=>{
-          await client.auth.resetPasswordForEmail(email.trim(),{redirectTo:authRedirect});
-          setNotice('Check your inbox for a reset link.');
-        })}/>
+        <TextInput accessibilityLabel={t.email} placeholder={t.email} placeholderTextColor={p.muted} keyboardType="email-address" autoCapitalize="none"
+          autoComplete="email" style={input} value={email} onChangeText={setEmail} maxLength={254}/>
+        {needsPassword&&<TextInput accessibilityLabel={t.password} placeholder={t.password} placeholderTextColor={p.muted} secureTextEntry
+          autoComplete={currentMode==='register'?'new-password':'current-password'} style={input} value={password} onChangeText={setPassword} maxLength={currentMode==='register'?72:1024}/>}
+        {currentMode==='register'&&<Text style={text}>{t.passwordHint}</Text>}
+        {settings?.captcha&&<WebView key={widget} containerStyle={{height:112,flex:0}} style={{backgroundColor:p.bg}} source={{uri:appUrl+'/auth/challenge'}}
+          originWhitelist={[appUrl,'https://challenges.cloudflare.com']} javaScriptEnabled domStorageEnabled
+          setSupportMultipleWindows={false}
+          onShouldStartLoadWithRequest={request=>request.url===appUrl+'/auth/challenge'||(!request.isTopFrame&&request.url.startsWith('https://challenges.cloudflare.com/'))}
+          onMessage={event=>{
+            const data=event.nativeEvent.data;
+            if(event.nativeEvent.url===appUrl+'/auth/challenge') setCaptcha(data.length<=2048?data:'');
+          }}
+          onError={()=>{setCaptcha('');setNotice(t.captcha);}}/>}
+        <Button p={p} accent text={{login:t.login,register:t.register,reset:t.sendReset,verify:t.resend}[currentMode]}
+          disabled={busy||!settings||!email.trim()||(needsPassword&&!password)||(currentMode==='register'&&!passwordValid)||(settings.captcha&&!captcha)}
+          action={()=>void operation(submit)}/>
+        <View style={ui.row}>
+          {currentMode!=='login'&&<Button p={p} text={t.login} disabled={busy} action={()=>changeMode('login')}/>}
+          {currentMode!=='reset'&&<Button p={p} text={t.forgot} disabled={busy} action={()=>changeMode('reset')}/>}
+          {currentMode!=='verify'&&<Button p={p} text={t.verify} disabled={busy} action={()=>changeMode('verify')}/>}
+          {settings?.registration&&currentMode!=='register'&&<Button p={p} text={t.register} disabled={busy} action={()=>changeMode('register')}/>}
+        </View>
       </>}
-      {session&&<Button p={p} text="Sign out" disabled={busy} action={()=>void operation(leave)}/>}
+      {session&&<Button p={p} text={t.logout} disabled={busy} action={()=>void operation(leave)}/>}
     </ScrollView>
   </SafeAreaView>;
 }

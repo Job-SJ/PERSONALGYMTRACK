@@ -98,6 +98,8 @@ async function initialize(){
   if(missing.length) throw new Error('Missing or unavailable schema: '+missing.join(', ')+'. Run supabase migration list --remote and apply pending migrations, then retry.');
   if(!await schemaReady(url,secret)) throw new Error('Required schema checks failed. Verify applied migrations with supabase migration list --remote.');
   const registration=(await ask('Enable public registration? [y/N]')).toLowerCase()==='y';
+  const siteKey=registration?(await ask('Cloudflare Turnstile site key (public): ')).trim():'';
+  if(registration&&!/^[A-Za-z0-9_-]{10,100}$/.test(siteKey)) throw new Error('Enter a valid Turnstile site key.');
   if(!registration&&!auth.disable_signup) throw new Error('Disable new sign-ups in Supabase Auth for an invitation-only workspace, then retry.');
   if(registration&&(auth.disable_signup||auth.autoconfirm!==false)){
     throw new Error('Enable sign-ups and require email confirmation in Supabase Auth before choosing public registration.');
@@ -109,7 +111,8 @@ async function initialize(){
     'SUPABASE_SERVER_SECRET='+secret,
     'INTEGRATION_ACTIVE_KEY=v1',
     'INTEGRATION_KEYS='+JSON.stringify({v1:randomBytes(32).toString('base64url')}),
-    'PGT_PUBLIC_REGISTRATION='+registration,
+    'PGT_REGISTRATION_MODE='+(registration?'public':'invite'),
+    'PGT_TURNSTILE_SITE_KEY='+siteKey,
     'PGT_NOTIFICATION_JOB_SECRET='+randomBytes(32).toString('base64url'),
     ...(scheduler?['COMPOSE_PROFILES=notifications']:[]),
   ];

@@ -5,7 +5,8 @@ export async function proxy(request:NextRequest) {
   const nonce=Buffer.from(crypto.randomUUID()).toString('base64');
   const dev=process.env.NODE_ENV==='development';
   const productImages=request.nextUrl.pathname==='/app/nutrition'?' https://images.openfoodfacts.org':'';
-  const csp="default-src 'self'; script-src 'self' 'nonce-"+nonce+"' 'strict-dynamic'"+(dev?" 'unsafe-eval'":"")+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:"+productImages+"; font-src 'self'; connect-src 'self'"+(dev?" ws:":"")+"; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+  const challenge=process.env.PGT_TURNSTILE_SITE_KEY?' https://challenges.cloudflare.com':'';
+  const csp="default-src 'self'; script-src 'self' 'nonce-"+nonce+"' 'strict-dynamic'"+(dev?" 'unsafe-eval'":"")+challenge+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:"+productImages+"; font-src 'self'; connect-src 'self'"+(dev?" ws:":"")+challenge+"; frame-src 'self'"+challenge+"; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
   const headers=new Headers(request.headers);
   headers.set('content-security-policy',csp);
   headers.set('x-nonce',nonce);

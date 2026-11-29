@@ -12,6 +12,8 @@ const env={
   INTEGRATION_KEYS:JSON.stringify({synthetic:Buffer.alloc(32,7).toString('base64url')}),
   INTEGRATION_ACTIVE_KEY:'synthetic',
   HEVY_API_KEY:'disabled',HEVY_OWNER_ID:'disabled',OPENROUTER_INSTANCE_KEY:'synthetic-test-provider-key',PGT_PUBLIC_REGISTRATION:'false',
+  PGT_REGISTRATION_MODE:process.env.PGT_AUTH_PUBLIC_E2E==='1'?'public':'invite',
+  PGT_TURNSTILE_SITE_KEY:process.env.PGT_AUTH_PUBLIC_E2E==='1'?'synthetic-widget-site-key':'',
   NODE_OPTIONS:'--import=./e2e-private/fixture-provider.mjs',
   PGT_NOTIFICATION_JOB_SECRET:'disabled',VAPID_PUBLIC_KEY:'disabled',VAPID_PRIVATE_KEY:'disabled',VAPID_SUBJECT:'disabled',
 };
@@ -21,7 +23,7 @@ export default defineConfig({
   projects:[{name:'desktop',use:{...devices['Desktop Chrome']}},{name:'mobile',use:{...devices['Pixel 7']}}],
   webServer:external?undefined:[
     {command:`"${process.execPath}" e2e-private/fixture.mjs`,url:'http://127.0.0.1:'+fixturePort+'/health',
-      env:{PGT_FIXTURE_LISTEN:'1',PGT_FIXTURE_PORT:String(fixturePort)},timeout:20000},
+      env:{PGT_FIXTURE_LISTEN:'1',PGT_FIXTURE_PORT:String(fixturePort),PGT_AUTH_PUBLIC_E2E:process.env.PGT_AUTH_PUBLIC_E2E??'0'},timeout:20000},
     {command:`"${process.execPath}" node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port ${port}`,url:baseURL+'/api/health',env,timeout:120000},
   ],
 });

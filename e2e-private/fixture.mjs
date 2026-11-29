@@ -5,6 +5,10 @@ export const fixturePort=Number(process.env.PGT_FIXTURE_PORT??(Number(process.en
 export const userOne='10000000-0000-4000-8000-000000000001';
 export const userTwo='20000000-0000-4000-8000-000000000002';
 export const budgetUser='70000000-0000-4000-8000-000000000007';
+export const unverifiedUser='80000000-0000-4000-8000-000000000008';
+export const unenrolledUser='90000000-0000-4000-8000-000000000009';
+const lifecycleUser='a0000000-0000-4000-8000-000000000010';
+const lifecycle={verified:false,enrolled:false,password:'synthetic-password',deleted:false};
 const factorId='30000000-0000-4000-8000-000000000003';
 const secret='synthetic fixture signing material';
 const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam',year:'numeric',month:'2-digit',day:'2-digit'});
@@ -18,13 +22,15 @@ const factors=[{id:factorId,status:'verified',factor_type:'totp',friendly_name:'
 const coachConversations=new Map();
 const coachTurns=new Map();
 const confirmedFoods=new Map();
+const signupAttempts=new Map();
 const account=(id)=>({id,aud:'authenticated',role:'authenticated',email:id===userOne?'one@example.invalid':'two@example.invalid',created_at:created,
-  app_metadata:{provider:'email'},user_metadata:{},factors:id===userTwo?factors:[]});
+  email_confirmed_at:id===unverifiedUser||(id===lifecycleUser&&!lifecycle.verified)?null:created,
+  app_metadata:{provider:'email'},user_metadata:{},factors:id===unenrolledUser||(id===lifecycleUser&&!lifecycle.enrolled)?[]:factors});
 const base=(value)=>Buffer.from(JSON.stringify(value)).toString('base64url');
-export function accessToken(id,aal='aal1'){
+export function accessToken(id,aal='aal2'){
   const header=base({typ:'JWT',alg:'HS256'});
-  const claims=base({sub:id,role:'authenticated',aud:'authenticated',aal,exp:Math.floor(Date.now()/1000)+3600,
-    iss:'http://127.0.0.1:'+fixturePort+'/auth/v1',amr:[{method:'password',timestamp:Math.floor(Date.now()/1000)}]});
+  const claims=base({sub:id,role:'authenticated',aud:'authenticated',aal,session_id:id,exp:Math.floor(Date.now()/1000)+3600,
+    iss:'http://127.0.0.1:'+fixturePort+'/auth/v1',amr:[{method:aal==='aal2'?'mfa/totp':'password',timestamp:Math.floor(Date.now()/1000)}]});
   return header+'.'+claims+'.'+createHmac('sha256',secret).update(header+'.'+claims).digest('base64url');
 }
 function verify(token){
@@ -66,17 +72,51 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
     for await(const chunk of request) incoming+=chunk;
     let body={};
     try{if(incoming) body=JSON.parse(incoming);}catch{}
-    const send=(status,value)=>{response.writeHead(status,{'Content-Type':'application/json'});response.end(JSON.stringify(value));};
+    const send=(status,value)=>{response.writeHead(status,{'Content-Type':'application/json','x-supabase-api-version':'2024-01-01'});response.end(JSON.stringify(value));};
     const auth=request.headers.authorization?.replace(/^Bearer /,'')??'';
     const claims=verify(auth);
     if(url.pathname==='/health') return send(200,{ok:true});
-    if(url.pathname==='/auth/v1/token'&&url.searchParams.get('grant_type')==='password'){
-      if(body.password!=='synthetic-password') return send(400,{message:'Invalid credentials'});
-      return send(200,signIn(body.email==='two@example.invalid'?userTwo:userOne,'aal1'));
+    if(url.pathname==='/auth/v1/signup'&&process.env.PGT_AUTH_PUBLIC_E2E==='1'){
+      if(body.gotrue_meta_security?.captcha_token!=='synthetic-accepted-token'){
+        return send(400,{code:'captcha_failed',msg:'Captcha rejected'});
+      }
+      const attempts=(signupAttempts.get(body.email)??0)+1;
+      signupAttempts.set(body.email,attempts);
+      if(attempts>1) return send(429,{code:'over_email_send_rate_limit',msg:'Email limit'});
+      return send(200,{...account(unverifiedUser),email:body.email});
     }
-    if(url.pathname==='/auth/v1/user') return claims?send(200,account(claims.sub)):send(401,{message:'Invalid session'});
-    if(url.pathname.endsWith('/challenge')&&claims?.sub===userTwo) return send(200,{id:'synthetic-challenge',expires_at:Math.floor(Date.now()/1000)+300});
-    if(url.pathname.endsWith('/verify')&&claims?.sub===userTwo) return body.code==='123456'?send(200,signIn(userTwo,'aal2')):send(400,{message:'Invalid code'});
+    if(url.pathname==='/auth/v1/token'&&url.searchParams.get('grant_type')==='password'){
+      const id=body.email==='two@example.invalid'?userTwo:body.email==='unenrolled@example.invalid'?unenrolledUser:
+        body.email==='lifecycle@example.invalid'?lifecycleUser:userOne;
+      if(body.password!==(id===lifecycleUser?lifecycle.password:'synthetic-password')||
+        (id===lifecycleUser&&(!lifecycle.verified||lifecycle.deleted))) return send(400,{message:'Invalid credentials'});
+      return send(200,signIn(id,id===userOne?'aal2':'aal1'));
+    }
+    if(url.pathname==='/auth/v1/verify'){
+      if(body.token_hash==='synthetic-confirm-lifecycle'&&body.type==='email'&&!lifecycle.verified){
+        lifecycle.verified=true;
+        return send(200,signIn(lifecycleUser,'aal1'));
+      }
+      if(body.token_hash==='synthetic-recovery-lifecycle'&&body.type==='recovery') return send(200,signIn(lifecycleUser,'aal1'));
+      return send(403,{code:'otp_expired',message:'Expired token'});
+    }
+    if(url.pathname==='/auth/v1/user'){
+      if(!claims||(claims.sub===lifecycleUser&&lifecycle.deleted)) return send(401,{message:'Invalid session'});
+      if(claims.sub===lifecycleUser&&request.method==='PUT'){
+        if(lifecycle.enrolled&&claims.aal!=='aal2') return send(401,{code:'insufficient_aal',message:'Authenticator required'});
+        lifecycle.password=body.password;
+      }
+      return send(200,account(claims.sub));
+    }
+    if(url.pathname==='/auth/v1/factors'&&claims?.sub===lifecycleUser){
+      return send(200,{id:factorId,type:'totp',totp:{secret:'SYNTHETICKEY',uri:'otpauth://totp/synthetic',qr_code:'<svg xmlns="http://www.w3.org/2000/svg"/>'}});
+    }
+    if(url.pathname.endsWith('/challenge')&&[userTwo,lifecycleUser].includes(claims?.sub)) return send(200,{id:'synthetic-challenge',expires_at:Math.floor(Date.now()/1000)+300});
+    if(url.pathname.endsWith('/verify')&&[userTwo,lifecycleUser].includes(claims?.sub)){
+      if(body.code!=='123456') return send(400,{message:'Invalid code'});
+      if(claims.sub===lifecycleUser) lifecycle.enrolled=true;
+      return send(200,signIn(claims.sub,'aal2'));
+    }
     if(url.pathname==='/auth/v1/logout'&&claims) return send(200,{});
     if(url.pathname.startsWith('/rest/v1/')){
       const table=url.pathname.split('/')[3];
@@ -85,6 +125,7 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
       const objectResponse=request.headers.accept?.includes('vnd.pgrst.object');
       const recordId=filters.get('id')?.slice(3);
       if(auth==='sb_secret_synthetic-fixture'){
+        if(url.pathname.endsWith('/reserve_auth_request')) return send(200,true);
         if(table==='rpc'&&url.pathname.endsWith('/reserve_coach_request')){
           return send(200,body.cost_micros===0?'50000000-0000-4000-8000-000000000005':null);
         }
@@ -110,7 +151,11 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
         }
         return send(200,[]);
       }
-      if(!claims||(claims.sub===userTwo&&claims.aal!=='aal2')) return send(403,{code:'42501',message:'Access denied'});
+      if(!claims||claims.aal!=='aal2'||[unverifiedUser,unenrolledUser].includes(claims.sub)) return send(403,{code:'42501',message:'Access denied'});
+      if(table==='rpc'&&url.pathname.endsWith('/delete_my_account')&&claims.sub===lifecycleUser){
+        lifecycle.deleted=true;
+        return send(200,true);
+      }
       if(table==='body_measurements'&&filters.get('day')==='gte.2020-01-02') return send(503,{message:'Synthetic tool failure'});
       if(table==='nutrition_entries'&&request.method==='POST'&&filters.get('on_conflict')==='user_id,id'&&
         request.headers.prefer?.includes('resolution=ignore-duplicates')){

@@ -29,7 +29,7 @@ export async function GET(request:Request){
       client.from('nutrition_entries').select('id,day,meal,portion,created_at').eq('day',today).order('created_at').order('id').limit(100),
       client.from('nutrition_targets').select('day,kcal,protein,carbs,fat').lte('day',today).order('day',{ascending:false}).limit(1).maybeSingle(),
       client.from('nutrition_days').select('day').eq('day',today).maybeSingle(),
-      client.from('preferences').select('theme').maybeSingle(),
+      client.from('preferences').select('theme,preferred_name,coach_use_name').maybeSingle(),
       integrationCredentials(auth.session,'hevy').connected().catch(()=>false),
     ]);
     if([workouts,templates,body,nutrition,target,complete,prefs].some(result=>result.error)) return privateJson({error:'The mobile workspace could not be loaded.'},503);
@@ -43,6 +43,7 @@ export async function GET(request:Request){
         return {id:row.id,title:row.title,day:dayKey(row.started_at),sets,volume,minutes};
       }),weight:weights.map(({day,value})=>({day,value})),headlines:report.indicators.map(({label,value})=>({label,value})),
       summary:report.headline,entries:(nutrition.data??[]) as Entry[],target:target.data as Target|null,
+      preferredName:prefs.data?.preferred_name??null,coachUseName:prefs.data?.coach_use_name??false,
       complete:Boolean(complete.data),theme:prefs.data?.theme??'dark',hevyConnected,hevyAvailable:credentialsConfigured(),
     };
     return privateJson(overview);
@@ -55,6 +56,9 @@ const commands=z.discriminatedUnion('action',[
   z.object({action:z.literal('meal-preview'),text:z.string().trim().min(1).max(maxMealText)}),
   z.object({action:z.literal('weight'),day:z.iso.date(),kg:z.number().positive().max(700)}),
   z.object({action:z.literal('theme'),theme:z.enum(['dark','light','oled'])}),
+  z.object({action:z.literal('goal'),title:z.string().trim().min(1).max(100),kind:z.enum(['workouts','weekly_workouts','weight']),
+    target:z.number().positive().max(100000)}),
+  z.object({action:z.literal('profile'),name:z.string().trim().max(50),coachUseName:z.boolean()}),
   z.object({action:z.literal('sync')}),
   z.object({action:z.literal('connect-hevy'),key:z.string().trim().min(8).max(512)}),
 ]);
@@ -91,6 +95,17 @@ export async function POST(request:Request){
       case 'theme':{
         const result=await client.from('preferences').upsert({user_id:user.id,theme:command.theme});
         if(result.error) return privateJson({error:'Theme could not be saved.'},400);
+        break;
+      }
+      case 'goal':{
+        const {title,kind,target}=command;
+        const result=await client.from('goals').insert({user_id:user.id,title,kind,target});
+        if(result.error) return privateJson({error:'Goal could not be saved.'},400);
+        break;
+      }
+      case 'profile':{
+        const result=await client.from('preferences').upsert({user_id:user.id,preferred_name:command.name||null,coach_use_name:Boolean(command.name)&&command.coachUseName});
+        if(result.error) return privateJson({error:'Name could not be saved.'},400);
         break;
       }
       case 'sync':{

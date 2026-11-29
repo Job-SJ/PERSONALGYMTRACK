@@ -179,7 +179,8 @@ export function coachService(auth:SignedIn){
           if(!checked(active)) throw new CoachError('The conversation was deleted.',409);
           signal.throwIfAborted();
         }
-        const displayName=auth.user.user_metadata?.preferred_name;
+        const profile=await auth.client.from('preferences').select('preferred_name,coach_use_name').eq('user_id',id).maybeSingle();
+        const displayName=profile.data?.coach_use_name?profile.data.preferred_name:undefined;
         const privacy=coachPrivacy(prompt,previous,typeof displayName==='string'?displayName:undefined);
         const earlierMeal=command.action==='send'&&command.mealDraft?
           previous.find(row=>row.id===command.mealDraft)?.evidence?.mealDraft:undefined;

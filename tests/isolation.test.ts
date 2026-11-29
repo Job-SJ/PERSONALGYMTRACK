@@ -92,6 +92,53 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     await expect(sql.query('select * from public.push_registrations')).rejects.toThrow(/permission denied/);
     await expect(sql.query('select * from public.claim_notification_accounts(10)')).rejects.toThrow(/permission denied/);
     await expect(sql.query('select public.pgt_schema_ready()')).rejects.toThrow(/permission denied/);
+    await sql.exec(`reset role;
+      alter table auth.users add column email text, add column email_confirmed_at timestamptz,
+        add column phone_confirmed_at timestamptz, add column last_sign_in_at timestamptz,
+        add column invited_at timestamptz, add column raw_app_meta_data jsonb,
+        add column created_at timestamptz, add column confirmation_sent_at timestamptz, add column recovery_sent_at timestamptz;
+      update auth.users set email_confirmed_at=now() where id='${owner}';
+    `);
+    await sql.exec(await readFile(new URL('../supabase/migrations/202611290001_auth_readiness.sql',import.meta.url),'utf8'));
+    await sql.exec('set role authenticated');
+    await setAal('aal1');
+    expect((await sql.query('select value from public.body_measurements')).rows).toEqual([]);
+    await setAal('aal2');
+    expect((await sql.query('select value::int from public.body_measurements')).rows).toEqual([{value:80}]);
+    await sql.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:other,aal:'aal2'})]);
+    expect((await sql.query('select title from public.workouts')).rows).toEqual([]);
+    await expect(sql.query('insert into public.preferences default values')).rejects.toThrow(/row-level security/);
+    expect((await sql.query('select public.delete_my_account() as deleted')).rows).toEqual([{deleted:false}]);
+    await sql.exec(`reset role;
+      insert into auth.mfa_factors values ('${other}','verified','totp');
+      set role authenticated;
+    `);
+    expect((await sql.query('select title from public.workouts')).rows).toEqual([]);
+    await expect(sql.query('insert into public.preferences default values')).rejects.toThrow(/row-level security/);
+    await sql.exec(`reset role;
+      update auth.users set email='synthetic-' || id || '@example.invalid',
+        raw_app_meta_data='{"provider":"email"}', created_at=now()-interval '10 days';
+      insert into auth.users(id,email,raw_app_meta_data,created_at)
+        values ('30000000-0000-0000-0000-000000000003','expired@example.invalid','{"provider":"email"}',now()-interval '10 days');
+    `);
+    expect((await sql.query('select private.cleanup_unverified_accounts() as candidates')).rows).toEqual([{candidates:1}]);
+    expect((await sql.query("select private.cleanup_unverified_accounts(interval '7 days',10,false) as deleted")).rows).toEqual([{deleted:1}]);
+    expect((await sql.query('select id from auth.users order by id')).rows).toEqual([{id:owner},{id:other}]);
+    const deletionId='40000000-0000-0000-0000-000000000004';
+    await sql.query('insert into auth.users(id,email_confirmed_at) values ($1,now())',[deletionId]);
+    await sql.query("insert into auth.mfa_factors values ($1,'verified','totp')",[deletionId]);
+    await sql.query("insert into public.preferences(user_id,preferred_name) values ($1,'Synthetic')",[deletionId]);
+    await sql.exec('set role authenticated');
+    const deletionClaims={sub:deletionId,aal:'aal2',amr:[{method:'mfa/totp',timestamp:Math.floor(Date.now()/1000)}]};
+    await sql.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({...deletionClaims,amr:[]})]);
+    expect((await sql.query('select public.delete_my_account() as deleted')).rows).toEqual([{deleted:false}]);
+    await sql.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify(deletionClaims)]);
+    expect((await sql.query('select public.delete_my_account() as deleted')).rows).toEqual([{deleted:true}]);
+    await sql.exec('reset role');
+    expect((await sql.query('select user_id from public.preferences where user_id=$1',[deletionId])).rows).toEqual([]);
+    expect((await sql.query('select public.reserve_auth_request($1,1) as allowed',['a'.repeat(64)])).rows).toEqual([{allowed:true}]);
+    expect((await sql.query('select public.reserve_auth_request($1,1) as allowed',['a'.repeat(64)])).rows).toEqual([{allowed:false}]);
+    await sql.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:owner,aal:'aal2'})]);
     await sql.exec('set role service_role');
     expect((await sql.query('select public.pgt_schema_ready() as ready')).rows).toEqual([{ready:true}]);
     const reserve=()=>sql.query("select public.reserve_integration_attempt($1,'hevy_connection') as allowed",[owner]);

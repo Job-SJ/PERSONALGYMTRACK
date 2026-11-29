@@ -42,10 +42,9 @@ export default async function Page({params,searchParams}:{params:Promise<{segmen
     read<{day:string}>(client,'nutrition_days','day','day',undefined,dates),
   ]).then(([entries,complete])=>diaryCalories(entries,new Set(complete.map(row=>row.day)),today)).catch(()=>null):undefined;
   const training=!['body','goals','settings','integrations'].includes(tab);
-  const [raw,goalWorkouts,mfa,jar,hevyStatus]=await Promise.all([
+  const [raw,goalWorkouts,jar,hevyStatus]=await Promise.all([
     dataFor(client,{workouts:training,templates:training,measurements:athlete!=='fingerprint'&&(['','body','goals','analytics'].includes(tab)||(tab==='exercises'&&Boolean(slug))),goals:tab==='goals',sync:tab===''||tab==='integrations'}),
     tab==='goals'?read<Pick<Workout,'started_at'>>(client,'workouts','started_at','started_at','id'):[],
-    tab==='settings'?client.auth.mfa.listFactors():null,
     cookies(),
     tab==='integrations'?integrationCredentials({client,user},'hevy').connected().catch(()=>false):false,
   ]);
@@ -64,7 +63,7 @@ export default async function Page({params,searchParams}:{params:Promise<{segmen
         {credentialsConfigured()&&<section className="panel dashboard-nutrition"><div><h2>Coach</h2><p className="muted">Reflect on your recorded training week.</p></div><Link className="quiet" href="/app/coach">Open Coach</Link></section>}</>}/>:
     tab==='body'?<Body locale={locale} rows={raw.measurements}/>:
     tab==='goals'?<GoalView goals={raw.goals} workouts={goalWorkouts} rows={raw.measurements}/>:
-    tab==='settings'?<SettingsView theme={theme} locale={locale} email={user.email} mfaEnabled={Boolean(mfa?.data?.totp.length)}/>:
+    tab==='settings'?<SettingsView theme={theme} locale={locale} email={user.email}/>:
     tab==='integrations'?<IntegrationView syncAt={syncAt} lastError={raw.sync?.last_error} available={hevyStatus} canConfigure={credentialsConfigured()}/>:
     <TrainingView data={data} tab={tab} slug={slug} days={days} q={query.q} formula={query.formula}/>}
   </Shell>;
