@@ -1,10 +1,12 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
-import {Linking,Pressable,ScrollView,StatusBar,StyleSheet,Text,TextInput,View,useColorScheme} from 'react-native';
+import {Alert,Linking,Pressable,ScrollView,StatusBar,StyleSheet,Text,TextInput,View,useColorScheme} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import type {Session} from '@supabase/supabase-js';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import type {MobileOverview,MobileTab} from '../lib/mobile-contract';
+import {authenticatorName} from '../lib/authenticator-name';
+import {authCopy} from '../lib/auth-copy';
 import {MobileCoach} from './Coach';
 import {MobileMealPreview} from './MealPreview';
 import {portionValues,sumPortions} from '../lib/nutrition';
@@ -44,9 +46,11 @@ async function setPushRegistration(session:Session,enabled:boolean){
   else await SecureStore.deleteItemAsync(registrationKey);
 }
 
-export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise<void>}){
+export function Workspace({session,signOut,onboarding=false}:{session:Session;signOut:()=>Promise<void>;onboarding?:boolean}){
   const scheme=useColorScheme();
-  const [tab,setTab]=useState<MobileTab>('Today');
+  const nl=Intl.DateTimeFormat().resolvedOptions().locale.startsWith('nl');
+  const t=authCopy(nl);
+  const [tab,setTab]=useState<MobileTab>(onboarding?'Settings':'Today');
   const [data,setData]=useState<MobileOverview>();
   const [inbox,setInbox]=useState<Inbox>();
   const [error,setError]=useState('');
@@ -55,6 +59,15 @@ export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise
   const [hevyKey,setHevyKey]=useState('');
   const [enrollment,setEnrollment]=useState<{id:string;secret:string}>();
   const [verification,setVerification]=useState('');
+  const [deletion,setDeletion]=useState(false);
+  const [deleteCode,setDeleteCode]=useState('');
+  const [deleteFactor,setDeleteFactor]=useState('');
+  const [goalOpen,setGoalOpen]=useState(false);
+  const [goalTitle,setGoalTitle]=useState('');
+  const [goalTarget,setGoalTarget]=useState('');
+  const [goalKind,setGoalKind]=useState<'workouts'|'weekly_workouts'|'weight'>('weekly_workouts');
+  const goalValue=Number(goalTarget.replace(',','.'));
+  const [draft,setDraft]=useState<{name:string;coach:boolean}>();
   const [pushing,setPushing]=useState(false);
   const [running,setRunning]=useState<AbortController>();
   const operation=useRef<AbortController|null>(null);
@@ -159,29 +172,77 @@ export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise
         <Panel title="Appearance" p={p}><View style={ui.row}>{(['dark','light','oled'] as const).map(theme=>
           <Button p={p} text={theme==='oled'?'OLED':theme} key={theme} accent={theme===data?.theme} disabled={busy}
             action={()=>write({action:'theme',theme},'Appearance updated.')}/>)}</View></Panel>
-        <Panel title="Account and integrations" p={p}>
+        <Panel title={t.account} p={p}>
+          {data&&<>
+            <Input p={p} label={t.name} value={draft?.name??data.preferredName??''}
+              set={name=>setDraft({name:name.slice(0,50),coach:draft?.coach??data.coachUseName})}/>
+            <Button p={p} text={t.coachName} accent={draft?.coach??data.coachUseName} action={()=>
+              setDraft({name:draft?.name??data.preferredName??'',coach:!(draft?.coach??data.coachUseName)})}/>
+            <Button p={p} text={t.save} disabled={busy||!draft} action={()=>draft&&write({action:'profile',name:draft.name,coachUseName:draft.coach},t.saved)}/>
+          </>}
+          <View style={ui.row}>
+            <Button p={p} text={t.goals} action={()=>setGoalOpen(!goalOpen)}/>
+            <Button p={p} text={t.hevy} action={()=>setTab('Training')}/>
+            <Button p={p} text={t.coach} action={()=>setTab('Coach')}/>
+            <Button p={p} text={t.nutrition} action={()=>setTab('Nutrition')}/>
+          </View>
+          {goalOpen&&<>
+            <Input p={p} label={t.goalTitle} value={goalTitle} set={setGoalTitle}/>
+            <View style={ui.row}>{(['workouts','weekly_workouts','weight'] as const).map(kind=>
+              <Button p={p} key={kind} accent={kind===goalKind} text={{workouts:t.goalWorkouts,weekly_workouts:t.goalWeekly,weight:t.goalWeight}[kind]}
+                action={()=>setGoalKind(kind)}/>)}</View>
+            <Input p={p} label={t.goalTarget} value={goalTarget} set={setGoalTarget} numeric/>
+            <Button p={p} text={t.save} disabled={busy||!goalTitle.trim()||!(goalValue>0&&goalValue<=100000)} action={()=>void run(async signal=>{
+              await mobileRequest(session,'/api/mobile',{action:'goal',title:goalTitle,kind:goalKind,target:goalValue},signal);
+              setGoalOpen(false);setGoalTitle('');setGoalTarget('');
+            },t.saved)}/>
+          </>}
           <Button p={p} text="Manage settings on the web" action={()=>openWeb('/app/settings')}/>
-          <Button p={p} text="Set up an authenticator" disabled={busy||Boolean(enrollment)} action={()=>void run(async()=>{
+          <Button p={p} text={t.addBackup} disabled={busy||Boolean(enrollment)} action={()=>void run(async()=>{
             if(!supabase) return;
             const factors=await supabase.auth.mfa.listFactors();
-            if(factors.error||factors.data.totp.length) throw new Error('An authenticator is already connected or setup is unavailable.');
+            if(factors.error) throw new Error(t.failed);
             for(const factor of factors.data.all.filter(row=>row.status==='unverified'&&row.factor_type==='totp')){
-              if((await supabase.auth.mfa.unenroll({factorId:factor.id})).error) throw new Error('Clear the pending authenticator in web settings.');
+              if((await supabase.auth.mfa.unenroll({factorId:factor.id})).error) throw new Error(t.failed);
             }
-            const result=await supabase.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK'});
-            if(result.error) throw new Error('Authenticator setup could not be started.');
+            const result=await supabase.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(factors.data.totp)});
+            if(result.error) throw new Error(t.failed);
             setEnrollment({id:result.data.id,secret:result.data.totp.secret});
           })}/>
           {enrollment&&<>
-            <Line p={p}>Add this setup key to your authenticator app.</Line><Text selectable style={text}>{enrollment.secret}</Text>
-            <Input p={p} numeric label="Authenticator code" value={verification} set={setVerification}/>
-            <Button p={p} text="Verify authenticator" disabled={busy||!/^\d{6}$/.test(verification)} action={()=>void run(async()=>{
+            <Line p={p}>{t.setupHint}</Line><Text selectable style={text}>{enrollment.secret}</Text>
+            <Input p={p} numeric label={t.code} value={verification} set={setVerification}/>
+            <Button p={p} text={t.verifyCode} disabled={busy||!/^\d{6}$/.test(verification)} action={()=>void run(async()=>{
               const result=await supabase?.auth.mfa.challengeAndVerify({factorId:enrollment.id,code:verification});
-              if(!result||result.error) throw new Error('The authenticator code could not be verified.');
+              if(!result||result.error) throw new Error(t.failed);
               setEnrollment(undefined);setVerification('');
-            },'Authenticator enabled.')}/>
+            },t.saved)}/>
           </>}
-          <Button p={p} text="Sign out" disabled={busy} action={()=>void run(async()=>{
+          <Line p={p}>{t.recoveryHint}</Line>
+          <Button p={p} text={t.delete} disabled={busy} action={()=>setDeletion(!deletion)}/>
+          {deletion&&<>
+            <Line p={p}>{t.deleteWarning}</Line>
+            {(session.user.factors?.filter(factor=>factor.factor_type==='totp'&&factor.status==='verified')??[]).map((factor,index)=>
+              <Button p={p} key={factor.id} text={factor.friendly_name??t.authenticator+' '+(index+1)}
+                accent={deleteFactor?factor.id===deleteFactor:index===0} action={()=>setDeleteFactor(factor.id)}/>) }
+            <Input p={p} numeric label={t.code} value={deleteCode} set={value=>setDeleteCode(value.slice(0,6))}/>
+            <Button p={p} text={t.deleteConfirm} disabled={busy||!/^\d{6}$/.test(deleteCode)} action={()=>Alert.alert(t.delete,t.deleteWarning,[
+              {text:t.cancel,style:'cancel'},
+              {text:t.delete,style:'destructive',onPress:()=>void run(async()=>{
+                if(!supabase) return;
+                const result=await supabase.auth.mfa.listFactors();
+                const factor=result.data?.totp.find(item=>item.id===deleteFactor)??result.data?.totp[0];
+                if(!factor) throw new Error(t.failed);
+                const check=await supabase.auth.mfa.challengeAndVerify({factorId:factor.id,code:deleteCode});
+                if(check.error) throw new Error(t.failed);
+                const response=await supabase.rpc('delete_my_account');
+                if(response.error||response.data!==true) throw new Error(t.failed);
+                await SecureStore.deleteItemAsync(registrationKey).catch(()=>undefined);
+                await signOut();
+              })},
+            ])}/>
+          </>}
+          <Button p={p} text={t.logout} disabled={busy} action={()=>void run(async()=>{
             try{await setPushRegistration(session,false);}catch{
               await SecureStore.deleteItemAsync(registrationKey).catch(()=>undefined);
             }

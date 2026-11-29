@@ -14,7 +14,7 @@ import {apiSession,readJson} from '../lib/api-session';
 const jwt='authenticated.synthetic.access-token';
 beforeEach(()=>{
   vi.clearAllMocks();
-  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user'}},error:null});
+  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',email_confirmed_at:'2026-01-01',factors:[{status:'verified',factor_type:'totp'}]}},error:null});
   stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{nextLevel:'aal2',currentLevel:'aal2'},error:null});
 });
 
@@ -29,8 +29,13 @@ it('binds native queries to the verified bearer session and rejects enrolled AAL
   expect(stubs.getAuthenticatorAssuranceLevel).toHaveBeenCalledWith(jwt);
   stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{nextLevel:'aal2',currentLevel:'aal1'},error:null});
   expect((await apiSession(request)).response?.status).toBe(403);
-  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',factors:[{status:'verified'}]}},error:null});
+  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',email_confirmed_at:'2026-01-01',factors:[{status:'verified',factor_type:'totp'}]}},error:null});
   stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{nextLevel:'aal1',currentLevel:'aal1'},error:null});
+  expect((await apiSession(request)).response?.status).toBe(403);
+  stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{currentLevel:'aal2'},error:null});
+  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',email_confirmed_at:'2026-01-01',factors:[]}},error:null});
+  expect((await apiSession(request)).response?.status).toBe(403);
+  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',factors:[{status:'verified',factor_type:'totp'}]}},error:null});
   expect((await apiSession(request)).response?.status).toBe(403);
   stubs.getUser.mockResolvedValue({data:{user:null},error:new Error()});
   expect((await apiSession(request)).response?.status).toBe(401);

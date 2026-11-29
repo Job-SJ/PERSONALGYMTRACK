@@ -72,12 +72,16 @@ export async function signOutLocal(){
 
 export async function consumeAuthLink(uri:string){
   const url=new URL(uri);
-  if(url.protocol!=='personalgymtrack:'||url.hostname!=='auth'||url.pathname!=='/confirm'||url.hash||url.username||url.password||url.port) return null;
+  if(url.protocol!=='personalgymtrack:'||url.hostname!=='auth'||url.pathname!=='/confirm'||url.username||url.password||url.port) return null;
+  if(url.searchParams.has('error')||new URLSearchParams(url.hash.slice(1)).has('error')){
+    throw new Error('Confirmation was unavailable.');
+  }
+  if(url.hash||url.searchParams.getAll('code').length!==1) return;
   const code=url.searchParams.get('code');
   if(!supabase||!code||!/^[A-Za-z0-9_-]{20,256}$/.test(code)) return null;
   const {error}=await supabase.auth.exchangeCodeForSession(code);
   if(error) throw new Error('The confirmation link is expired or unavailable.');
-  return 'recovery';
+
 }
 
 export async function mobileRequest<T>(session:Session,path:string,command?:object,signal?:AbortSignal):Promise<T>{

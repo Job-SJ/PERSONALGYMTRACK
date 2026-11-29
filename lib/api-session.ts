@@ -21,9 +21,10 @@ export async function apiSession(request:Request){
   }):await db();
   const {data,error}=await client.auth.getUser(bearer);
   if(error||!data.user) return {response:privateJson({error:'Sign in required.'},401)} as const;
-  const verified=data.user.factors?.some(factor=>factor.status==='verified');
+  if(!data.user.email_confirmed_at) return {response:privateJson({error:'Email verification required.'},403)} as const;
+  const verified=data.user.factors?.some(factor=>factor.status==='verified'&&factor.factor_type==='totp');
   const aal=await client.auth.mfa.getAuthenticatorAssuranceLevel(bearer);
-  if(aal.error||((verified||aal.data.nextLevel==='aal2')&&aal.data.currentLevel!=='aal2')){
+  if(aal.error||!verified||aal.data.currentLevel!=='aal2'){
     return {response:privateJson({error:'Authenticator verification required.'},403)} as const;
   }
   return {session:{client,user:data.user}} as const;

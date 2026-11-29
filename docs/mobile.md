@@ -1,6 +1,6 @@
 # Mobile development
 
-The Expo project is in `mobile/`. It uses the same Supabase account and the web app's HTTPS API. It supports email/password, existing TOTP challenges, TOTP enrollment and PKCE password recovery. New accounts can accept an invite or register through the web application, then sign in natively.
+The Expo project is in `mobile/`. It uses the same Supabase account and the web app's HTTPS API. It supports email/password, native registration and resend, TOTP enrollment and verification, and PKCE password recovery.
 
 ## Run the app
 
@@ -27,19 +27,11 @@ Use a matching Expo Go version for password sign-in and browsing, or build a dev
 
 The **Coach** tab shares conversations and provider settings with the web app. The selected AI provider processes typed messages and recent conversation context after you grant consent. [Coach setup and privacy](ai-coach.md)
 
-## Password recovery
+## Authentication
 
-Add `personalgymtrack://auth/confirm` to the isolated Supabase project's redirect allowlist. Keep the existing browser recovery path by adding a branch to the Supabase Reset Password email template.
+Use a development build for the custom scheme and WebView. Native sign-in, registration, resend and recovery requests use Supabase Auth with Turnstile hosted by the matching web deployment. Confirm signup and accept invitations via the HTTPS link, then sign in to the mobile app. On the device that requested a password reset, the email can offer an app link backed by PKCE. Use the browser option from another device.
 
-```html
-{{ if eq .RedirectTo "personalgymtrack://auth/confirm" }}
-  <a href="{{ .ConfirmationURL }}">Reset password in PERSONALGYMTRACK</a>
-{{ else }}
-  <a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&amp;type=recovery">Reset password in your browser</a>
-{{ end }}
-```
-
-Request and complete the reset on the same native installation so the PKCE verifier is available. Use verified HTTPS app links for a branded store deployment with a controlled domain. [Supabase email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
+See [authentication deployment](authentication.md) for the redirect allowlist, email templates and native validation procedure.
 
 ## Native notifications
 

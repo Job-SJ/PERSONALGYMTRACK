@@ -69,7 +69,7 @@ To rotate the vault key, add the new version while retaining the old version and
 
 ## Registration
 
-For public registration, enable email signup and confirmation in Supabase Auth, configure SMTP and provider-side Auth rate limits, and set `PGT_PUBLIC_REGISTRATION=true`. Configure the Supabase confirmation email link as `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email`. For invite-only access, disable signup in Supabase itself and keep `PGT_PUBLIC_REGISTRATION=false`.
+[Authentication deployment](authentication.md) covers registration modes, email confirmation, Turnstile, rate limits and account cleanup.
 
 ## Install on mobile
 

@@ -4,83 +4,186 @@ import {localeCookie,resolveLocale} from '../lib/format';
 import {redirect} from 'next/navigation';
 import {revalidatePath} from 'next/cache';
 import {z} from 'zod';
-import {configured,config,db,publicRegistration,session} from '../lib/supabase';
+import {configured,config,db,publicRegistration,session,turnstileSiteKey,verifiedSession} from '../lib/supabase';
 import {hevy,HevyError} from '../lib/hevy';
 import {runSync} from '../lib/sync';
 import {connectHevy} from '../lib/hevy-connection';
 import {parseCsv} from '../lib/csv';
+import {authenticatorName} from '../lib/authenticator-name';
+import {reserveAuthRequest} from '../lib/auth-budget';
 import {integrationCredentials} from '../lib/integration-credentials';
 
-const back=(section:string,status:string)=>redirect('/app/'+section+'?status='+encodeURIComponent(status));
+const back=(section:string,status:string):never=>redirect('/app/'+section+'?status='+encodeURIComponent(status));
+const recoveryCookie='pgt-password-recovery';
+const emailAddress=z.email().max(254);
+const newPassword=z.string().min(12).max(72).refine(value=>new TextEncoder().encode(value).length<=72);
+const captcha=(form:FormData)=>{
+  const value=form.get('cf-turnstile-response');
+  return typeof value==='string'&&value.length<=2048&&value ? value : undefined;
+};
+const captchaMissing=(form:FormData)=>Boolean(turnstileSiteKey())&&!captcha(form);
+
 export async function login(form:FormData) {
-  if (!configured()) redirect('/?status=setup');
-  const input=z.object({email:z.email().max(254),password:z.string().min(1).max(1024)}).safeParse(Object.fromEntries(form));
-  if (!input.success) redirect('/login?status=failed');
-  const client=await db();
-  const result=await client.auth.signInWithPassword(input.data);
-  if (result.error) redirect('/login?status=failed');
+  if(!configured()) redirect('/?status=setup');
+  if(captchaMissing(form)) redirect('/login?status=captcha');
+  const input=z.object({email:emailAddress,password:z.string().min(1).max(1024)}).safeParse(Object.fromEntries(form));
+  if(!input.success||!await reserveAuthRequest('login')) redirect('/login?status=failed');
+  const {error}=await (await db()).auth.signInWithPassword({...input.data,options:{captchaToken:captcha(form)}});
+  if(error) redirect('/login?status='+ (error.code==='captcha_failed'?'captcha':'failed'));
   redirect('/app');
 }
-export async function logout() {
+async function clearAuthCookies(){
   const connection=config();
-  if(connection){
+  if(!connection) return;
+  const jar=await cookies();
+  jar.delete(recoveryCookie);
+  const key='sb-'+new URL(connection.url).hostname.split('.')[0]+'-auth-token';
+  for(const {name} of jar.getAll()) if(name===key||name.startsWith(key+'.')||name.startsWith(key+'-')) jar.delete(name);
+}
+export async function logout(){
+  if(configured()){
     try{await (await db()).auth.signOut({scope:'local'});}
-    catch{/* Clear the browser session even when Auth is unreachable. */}
-    finally{
-      const jar=await cookies();
-      const key='sb-'+new URL(connection.url).hostname.split('.')[0]+'-auth-token';
-      for(const {name} of jar.getAll()) if(name===key||name.startsWith(key+'.')) jar.delete(name);
-    }
+    catch{/* Local cookies are cleared even if Auth is unreachable. */}
+    finally{await clearAuthCookies();}
   }
   redirect('/');
 }
 export async function register(form:FormData){
   if(!publicRegistration()) redirect('/login');
-  const input=z.object({email:z.email().max(254),password:z.string().min(12).max(72)}).safeParse(Object.fromEntries(form));
+  if(captchaMissing(form)) redirect('/register?status=captcha');
+  const input=z.object({email:emailAddress,password:newPassword}).safeParse(Object.fromEntries(form));
   if(!input.success) redirect('/register?status=invalid');
+  if(!await reserveAuthRequest('register')) redirect('/verify?sent=1');
   const client=await db();
-  await client.auth.signUp(input.data);
-  redirect('/register?status=check-email');
+  const {data,error}=await client.auth.signUp({...input.data,options:{captchaToken:captcha(form)}});
+  if(data.session) await client.auth.signOut({scope:'local'});
+  if(error?.code==='captcha_failed') redirect('/register?status=captcha');
+  redirect('/verify?sent=1');
 }
 export async function sendReset(form:FormData) {
-  const email=z.email().max(254).safeParse(form.get('email'));
-  if (configured() && email.success) await (await db()).auth.resetPasswordForEmail(email.data);
+  if(captchaMissing(form)) redirect('/reset?status=captcha');
+  const email=emailAddress.safeParse(form.get('email'));
+  if(configured()&&email.success&&await reserveAuthRequest('reset')){
+    const {error}=await (await db()).auth.resetPasswordForEmail(email.data,{captchaToken:captcha(form)});
+    if(error?.code==='captcha_failed') redirect('/reset?status=captcha');
+  }
   redirect('/reset?sent=1');
 }
-type Enrollment={id?:string;secret?:string;error?:string};
+export async function resendVerification(form:FormData) {
+  if(captchaMissing(form)) redirect('/verify?status=captcha');
+  const email=emailAddress.safeParse(form.get('email'));
+  if(configured()&&email.success&&await reserveAuthRequest('resend')){
+    const {error}=await (await db()).auth.resend({type:'signup',email:email.data,options:{captchaToken:captcha(form)}});
+    if(error?.code==='captcha_failed') redirect('/verify?status=captcha');
+  }
+  redirect('/verify?sent=1');
+}
+export async function confirmEmailLink(form:FormData) {
+  const input=z.object({
+    token_hash:z.string().regex(/^[A-Za-z0-9_-]{20,256}$/),
+    type:z.enum(['signup','email','invite','recovery']),
+    password:newPassword.optional(),
+  }).safeParse(Object.fromEntries(form));
+  if(!configured()||!input.success) redirect('/verify?status=expired');
+  const {type,token_hash,password}=input.data;
+  if(type==='invite'&&!password) redirect('/reset?status=expired');
+  const client=await db();
+  const {error}=await client.auth.verifyOtp({type,token_hash});
+  if(error) redirect(type==='recovery'?'/reset?status=expired':'/verify?status=expired');
+  if(type==='recovery'){
+    const {data}=await client.auth.getClaims();
+    if(typeof data?.claims.session_id!=='string') redirect('/reset?status=failed');
+    (await cookies()).set(recoveryCookie,data.claims.session_id,{
+      path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'strict',maxAge:600,
+    });
+    redirect('/auth/new-password');
+  }
+  if(password&&type==='invite'){
+    const result=await client.auth.updateUser({password});
+    if(result.error){
+      await client.auth.signOut({scope:'local'});
+      redirect('/reset?status=failed');
+    }
+  }
+  redirect('/app');
+}
+export async function finishPasswordRecovery(form:FormData){
+  const {client,user}=await verifiedSession();
+  const {data}=await client.auth.getClaims();
+  const marker=(await cookies()).get(recoveryCookie)?.value;
+  if(!marker||marker!==data?.claims.session_id) redirect('/reset?status=expired');
+  const password=newPassword.safeParse(form.get('password'));
+  if(!password.success) redirect('/auth/new-password?status=invalid');
+  const factors=user.factors?.filter(item=>item.status==='verified'&&item.factor_type==='totp')??[];
+  if(factors.length){
+    const code=z.string().regex(/^\d{6}$/).safeParse(form.get('code'));
+    const factor=factors.find(item=>item.id===form.get('factor'))??factors[0];
+    if(!code.success||!await reserveAuthRequest('mfa',user.id)) redirect('/auth/new-password?status=failed');
+    const challenge=await client.auth.mfa.challengeAndVerify({factorId:factor.id,code:code.data});
+    if(challenge.error) redirect('/auth/new-password?status=failed');
+  }
+  const result=await client.auth.updateUser({password:password.data});
+  if(result.error) redirect('/auth/new-password?status=failed');
+  try{await client.auth.signOut({scope:'global'});}
+  catch{/* Password changes revoke other sessions in Supabase Auth. */}
+  finally{await clearAuthCookies();}
+  redirect('/login?status=reset');
+}
+type Enrollment={id?:string;secret?:string;qr?:string;error?:string};
 export async function enrollMfa():Promise<Enrollment> {
-  const {client}=await session();
+  const {client}=await verifiedSession();
   const {data:factors,error}=await client.auth.mfa.listFactors();
   if (error || factors.totp.length) return {error:'Authenticator setup is unavailable.'};
   for(const factor of factors.all.filter(f=>f.factor_type==='totp'&&f.status==='unverified')){
     const removed=await client.auth.mfa.unenroll({factorId:factor.id});
-    if(removed.error) return {error:'An incomplete setup could not be cleared.'};
+    if(removed.error) return {error:'setup'};
   }
-  const result=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK'});
-  if(result.error) return {error:'Authenticator setup could not be started.'};
-  return {id:result.data.id,secret:result.data.totp.secret};
+  const result=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(factors.totp)});
+  if(result.error) return {error:'setup'};
+  return {id:result.data.id,secret:result.data.totp.secret,qr:result.data.totp.qr_code};
 }
-export async function confirmMfa(form:FormData) {
-  const {client}=await session();
+export async function confirmMfa(_previous:Enrollment|null,form:FormData):Promise<Enrollment> {
+  const {client,user}=await verifiedSession();
   const input=z.object({factor:z.uuid(),code:z.string().regex(/^\d{6}$/)}).safeParse(Object.fromEntries(form));
-  if(!input.success) return back('settings','Enter a valid authenticator code.');
+  if(!input.success||!await reserveAuthRequest('mfa',user.id)) return {error:'code'};
   const result=await client.auth.mfa.challengeAndVerify({factorId:input.data.factor,code:input.data.code});
-  back('settings',result.error?'Authenticator setup could not be verified. Start setup again.':'Authenticator verification enabled.');
+  if(result.error) return {error:'code'};
+  redirect('/app/account');
 }
 export async function verifyMfa(form:FormData) {
   const code=z.string().regex(/^\d{6}$/).safeParse(form.get('code'));
-  if (!configured() || !code.success) redirect('/mfa?status=failed');
-  const client=await db();
+  if(!code.success) redirect('/mfa?status=failed');
+  const {client,user}=await verifiedSession();
+  if(!await reserveAuthRequest('mfa',user.id)) redirect('/mfa?status=failed');
   const factors=await client.auth.mfa.listFactors();
-  const factor=factors.data?.totp[0];
-  if (!factor) redirect('/login');
+  const factor=factors.data?.totp.find(item=>item.id===form.get('factor'))??factors.data?.totp[0];
+  if(!factor) redirect('/mfa?status=failed');
   const result=await client.auth.mfa.challengeAndVerify({factorId:factor.id,code:code.data});
-  if (result.error) redirect('/mfa?status=failed');
+  if(result.error) redirect('/mfa?status=failed');
   redirect('/app');
+}
+export async function deleteAccount(form:FormData) {
+  const {client,user}=await session();
+  const code=z.string().regex(/^\d{6}$/).safeParse(form.get('code'));
+  const {data}=await client.auth.mfa.listFactors();
+  const factor=data?.totp.find(item=>item.id===form.get('factor'))??data?.totp[0];
+  if(!code.success||!factor||form.get('confirm')!=='yes'||!await reserveAuthRequest('mfa',user.id)) return back('account','failed');
+  const check=await client.auth.mfa.challengeAndVerify({factorId:factor.id,code:code.data});
+  if(check.error) back('account','failed');
+  const result=await client.rpc('delete_my_account');
+  if(result.error||result.data!==true) back('account','failed');
+  await logout();
+}
+export async function savePreferredName(form:FormData) {
+  const {client,user}=await session();
+  const parsed=z.string().trim().max(50).safeParse(form.get('name'));
+  if(!parsed.success) return back('account','failed');
+  const {error}=await client.from('preferences').upsert({user_id:user.id,preferred_name:parsed.data||null,coach_use_name:Boolean(parsed.data)&&form.get('coach')==='yes'});
+  return back('account',error?'failed':'saved');
 }
 export async function setPassword(form:FormData) {
   const {client}=await session();
-  const password=z.string().min(12).max(72).safeParse(form.get('password'));
+  const password=newPassword.safeParse(form.get('password'));
   if (!password.success) back('settings','Use a password of 12 to 72 characters.');
   const result=await client.auth.updateUser({password:password.data});
   back('settings',result.error?'Password could not be updated.':'Password updated.');
