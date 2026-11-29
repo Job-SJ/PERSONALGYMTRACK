@@ -32,6 +32,7 @@ const coachConversations=new Map();
 const coachTurns=new Map();
 const confirmedFoods=new Map();
 const signupAttempts=new Map();
+const preMfaWorkspaceReads=new Map();
 const preferences=new Map();
 const account=(id)=>({id,aud:'authenticated',role:'authenticated',email:stateFor(id)?.email??(id===userOne?'one@example.invalid':'two@example.invalid'),created_at:created,
   email_confirmed_at:id===unverifiedUser||stateFor(id)?.verified===false?null:created,
@@ -89,6 +90,7 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
     const auth=request.headers.authorization?.replace(/^Bearer /,'')??'';
     const claims=verify(auth);
     if(url.pathname==='/health') return send(200,{ok:true});
+    if(url.pathname.startsWith('/auth-workspace-reads/')) return send(200,preMfaWorkspaceReads.get(url.pathname.split('/').at(-1))??0);
     if(url.pathname==='/auth/v1/signup'&&process.env.PGT_AUTH_PUBLIC_E2E==='1'){
       if(body.gotrue_meta_security?.captcha_token!=='synthetic-accepted-token'){
         return send(400,{code:'captcha_failed',msg:'Captcha rejected'});
@@ -150,6 +152,9 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
       const owner=filters.get('user_id')?.slice(3)??body.user_id;
       const objectResponse=request.headers.accept?.includes('vnd.pgrst.object');
       const recordId=filters.get('id')?.slice(3);
+      if(claims?.aal==='aal1'&&request.method==='GET'){
+        preMfaWorkspaceReads.set(claims.sub,(preMfaWorkspaceReads.get(claims.sub)??0)+1);
+      }
       if(auth==='sb_secret_synthetic-fixture'){
         if(url.pathname.endsWith('/reserve_auth_request')) return send(200,true);
         if(table==='rpc'&&url.pathname.endsWith('/reserve_coach_request')){

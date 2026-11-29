@@ -1,6 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {accessToken,budgetUser,unenrolledUser,unverifiedUser,userOne,userTwo} from './fixture.mjs';
+import {accessToken,budgetUser,fixturePort,unenrolledUser,unverifiedUser,userOne,userTwo} from './fixture.mjs';
 import {readChatResponse} from '../lib/coach-chat-client';
 
 test('native bearer authentication is isolated and checks authenticator assurance',async({request})=>{
@@ -421,6 +421,37 @@ for(const theme of ['dark','light']) test(`Coach setup and free-text follow-ups 
   await page.getByRole('button',{name:'Confirm deletion'}).click();
   await page.getByText('Chats',{exact:true}).click();
   await expect(page.getByText('No saved chats')).toBeVisible();
+});
+
+test('an enrolled account can complete MFA with a legacy cookie user snapshot',async({page,context,request})=>{
+  const attempts=async()=>Number(await (await request.get('http://127.0.0.1:'+fixturePort+'/auth-workspace-reads/'+userTwo)).text());
+  const before=await attempts();
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('two@example.invalid');
+  await page.getByLabel('Password',{exact:true}).fill('synthetic-password');
+  await page.getByRole('button',{name:'Sign in'}).click();
+  await expect(page.getByRole('heading',{name:'Verify your sign-in'})).toBeVisible();
+
+  const cookie=(await context.cookies()).find(item=>item.name.endsWith('-auth-token'));
+  expect(cookie?.value).toMatch(/^base64-/);
+  const stored=JSON.parse(Buffer.from(cookie!.value.slice('base64-'.length),'base64url').toString('utf8'));
+  stored.user.factors={totp:[]};
+  await context.addCookies([{...cookie!,value:'base64-'+Buffer.from(JSON.stringify(stored)).toString('base64url')}]);
+  await page.reload();
+  await expect(page.getByRole('heading',{name:'Verify your sign-in'})).toBeVisible();
+  await page.goto('/app/nutrition');
+  await expect(page).toHaveURL(/\/mfa$/);
+  expect((await context.request.get('/api/mobile')).status()).toBe(403);
+  await page.getByLabel('Authenticator code').fill('000000');
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await expect(page).toHaveURL(/\/mfa\?status=failed$/);
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+  expect(await attempts()).toBe(before);
+  await page.getByLabel('Authenticator code').fill('123456');
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await expect(page).toHaveURL(/\/app$/);
+  await expect(page.getByText('Maple session 1').first()).toBeVisible();
+  expect(await attempts()).toBe(before);
 });
 
 test('an existing account without TOTP must enroll before opening private routes',async({page})=>{

@@ -2,20 +2,22 @@ import {beforeEach,expect,it,vi} from 'vitest';
 
 const stubs=vi.hoisted(()=>{
   const getUser=vi.fn();
-  const getAuthenticatorAssuranceLevel=vi.fn();
-  const client={auth:{getUser,mfa:{getAuthenticatorAssuranceLevel}}};
-  return {getUser,getAuthenticatorAssuranceLevel,client,createClient:vi.fn(()=>client),db:vi.fn(async()=>client)};
+  const getClaims=vi.fn();
+  const client={auth:{getUser,getClaims}};
+  return {getUser,getClaims,client,createClient:vi.fn(()=>client),db:vi.fn(async()=>client)};
 });
 vi.mock('server-only',()=>({}));
 vi.mock('@supabase/supabase-js',()=>({createClient:stubs.createClient}));
-vi.mock('../lib/supabase',()=>({db:stubs.db,config:()=>({url:'https://example.invalid',key:'synthetic'})}));
+vi.mock('../lib/supabase',async importOriginal=>({
+  ...await importOriginal(),db:stubs.db,config:()=>({url:'https://example.invalid',key:'synthetic'}),
+}));
 import {apiSession,readJson} from '../lib/api-session';
 
 const jwt='authenticated.synthetic.access-token';
 beforeEach(()=>{
   vi.clearAllMocks();
   stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',email_confirmed_at:'2026-01-01',factors:[{status:'verified',factor_type:'totp'}]}},error:null});
-  stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{nextLevel:'aal2',currentLevel:'aal2'},error:null});
+  stubs.getClaims.mockResolvedValue({data:{claims:{sub:'synthetic-user',aal:'aal2'}},error:null});
 });
 
 it('binds native queries to the verified bearer session and rejects enrolled AAL1 sessions',async()=>{
@@ -26,13 +28,14 @@ it('binds native queries to the verified bearer session and rejects enrolled AAL
     global:{headers:{Authorization:'Bearer '+jwt}},
   }));
   expect(stubs.getUser).toHaveBeenCalledWith(jwt);
-  expect(stubs.getAuthenticatorAssuranceLevel).toHaveBeenCalledWith(jwt);
-  stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{nextLevel:'aal2',currentLevel:'aal1'},error:null});
+  expect(stubs.getClaims).toHaveBeenCalledWith(jwt);
+  stubs.getClaims.mockResolvedValue({data:{claims:{sub:'synthetic-user',aal:'aal1'}},error:null});
   expect((await apiSession(request)).response?.status).toBe(403);
-  stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',email_confirmed_at:'2026-01-01',factors:[{status:'verified',factor_type:'totp'}]}},error:null});
-  stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{nextLevel:'aal1',currentLevel:'aal1'},error:null});
+  stubs.getClaims.mockResolvedValue({data:{claims:{sub:'different-user',aal:'aal2'}},error:null});
   expect((await apiSession(request)).response?.status).toBe(403);
-  stubs.getAuthenticatorAssuranceLevel.mockResolvedValue({data:{currentLevel:'aal2'},error:null});
+  stubs.getClaims.mockResolvedValue({data:null,error:new Error()});
+  expect((await apiSession(request)).response?.status).toBe(403);
+  stubs.getClaims.mockResolvedValue({data:{claims:{sub:'synthetic-user',aal:'aal2'}},error:null});
   stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',email_confirmed_at:'2026-01-01',factors:[]}},error:null});
   expect((await apiSession(request)).response?.status).toBe(403);
   stubs.getUser.mockResolvedValue({data:{user:{id:'synthetic-user',factors:[{status:'verified',factor_type:'totp'}]}},error:null});
