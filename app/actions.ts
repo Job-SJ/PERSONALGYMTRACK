@@ -4,7 +4,7 @@ import {localeCookie,resolveLocale,themeCookie} from '../lib/format';
 import {redirect} from 'next/navigation';
 import {revalidatePath} from 'next/cache';
 import {z} from 'zod';
-import {configured,config,db,publicRegistration,registrationAvailability,session,turnstileSiteKey,verifiedSession} from '../lib/supabase';
+import {configured,config,db,hasWorkspaceAssurance,publicRegistration,registrationAvailability,session,turnstileSiteKey,verifiedSession,verifiedTotpFactors} from '../lib/supabase';
 import {hevy,HevyError} from '../lib/hevy';
 import {runSync} from '../lib/sync';
 import {connectHevy} from '../lib/hevy-connection';
@@ -28,9 +28,11 @@ export async function login(form:FormData) {
   if(captchaMissing(form)) redirect('/login?status=captcha');
   const input=z.object({email:emailAddress,password:z.string().min(1).max(1024)}).safeParse(Object.fromEntries(form));
   if(!input.success||!await reserveAuthRequest('login')) redirect('/login?status=failed');
-  const {error}=await (await db()).auth.signInWithPassword({...input.data,options:{captchaToken:captcha(form)}});
-  if(error) redirect('/login?status='+ (error.code==='captcha_failed'?'captcha':'failed'));
-  redirect('/app');
+  const client=await db();
+  const {data,error}=await client.auth.signInWithPassword({...input.data,options:{captchaToken:captcha(form)}});
+  if(error||!data.user) redirect('/login?status='+ (error?.code==='captcha_failed'?'captcha':'failed'));
+  if(!data.user.email_confirmed_at) redirect('/verify');
+  redirect(await hasWorkspaceAssurance(client,data.user)?'/app':'/mfa');
 }
 async function clearAuthCookies(){
   const connection=config();
@@ -115,7 +117,7 @@ export async function confirmEmailLink(form:FormData) {
       redirect('/reset?status=invite-password');
     }
   }
-  redirect('/app');
+  redirect('/mfa');
 }
 export async function finishPasswordRecovery(form:FormData){
   const {client,user}=await verifiedSession();
@@ -141,14 +143,15 @@ export async function finishPasswordRecovery(form:FormData){
 }
 type Enrollment={id?:string;secret?:string;qr?:string;error?:string};
 export async function enrollMfa():Promise<Enrollment> {
-  const {client}=await verifiedSession();
-  const {data:factors,error}=await client.auth.mfa.listFactors();
-  if (error || factors.totp.length) return {error:'Authenticator setup is unavailable.'};
-  for(const factor of factors.all.filter(f=>f.factor_type==='totp'&&f.status==='unverified')){
+  const {client,user}=await verifiedSession();
+  const verified=verifiedTotpFactors(user);
+  if(verified.length) return {error:'Authenticator setup is unavailable.'};
+  const factors=Array.isArray(user.factors)?user.factors:[];
+  for(const factor of factors.filter(f=>f?.factor_type==='totp'&&f.status==='unverified')){
     const removed=await client.auth.mfa.unenroll({factorId:factor.id});
     if(removed.error) return {error:'setup'};
   }
-  const result=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(factors.totp)});
+  const result=await client.auth.mfa.enroll({factorType:'totp',issuer:'PERSONALGYMTRACK',friendlyName:authenticatorName(verified)});
   if(result.error) return {error:'setup'};
   return {id:result.data.id,secret:result.data.totp.secret,qr:result.data.totp.qr_code};
 }
@@ -165,8 +168,8 @@ export async function verifyMfa(form:FormData) {
   if(!code.success) redirect('/mfa?status=failed');
   const {client,user}=await verifiedSession();
   if(!await reserveAuthRequest('mfa',user.id)) redirect('/mfa?status=failed');
-  const factors=await client.auth.mfa.listFactors();
-  const factor=factors.data?.totp.find(item=>item.id===form.get('factor'))??factors.data?.totp[0];
+  const factors=verifiedTotpFactors(user);
+  const factor=factors.find(item=>item.id===form.get('factor'))??factors[0];
   if(!factor) redirect('/mfa?status=failed');
   const result=await client.auth.mfa.challengeAndVerify({factorId:factor.id,code:code.data});
   if(result.error) redirect('/mfa?status=failed');

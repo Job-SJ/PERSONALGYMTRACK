@@ -1,5 +1,6 @@
 import 'server-only';
 import {createServerClient} from '@supabase/ssr';
+import type {SupabaseClient,User} from '@supabase/supabase-js';
 import {cookies} from 'next/headers';
 import {redirect} from 'next/navigation';
 import {authCookieOptions,configuredSupabase,registrationAvailability} from './connection-env';
@@ -26,9 +27,18 @@ export async function verifiedSession() {
   if (!data.user.email_confirmed_at) redirect('/verify');
   return {client,user:data.user};
 }
+export function verifiedTotpFactors(user:User) {
+  const factors=Array.isArray(user.factors)?user.factors:[];
+  return factors.filter(factor=>factor?.status==='verified'&&factor.factor_type==='totp');
+}
+export async function hasWorkspaceAssurance(client:SupabaseClient,user:User,token?:string) {
+  if(!user.email_confirmed_at||!verifiedTotpFactors(user).length) return false;
+  // Read AAL from the validated token and factors from Auth, never from the SSR cookie's user snapshot.
+  const {data,error}=await client.auth.getClaims(token);
+  return !error&&data?.claims.sub===user.id&&data.claims.aal==='aal2';
+}
 export async function session() {
   const auth=await verifiedSession();
-  const {data,error}=await auth.client.auth.mfa.getAuthenticatorAssuranceLevel();
-  if(error||data.currentLevel!=='aal2'||!auth.user.factors?.some(factor=>factor.status==='verified'&&factor.factor_type==='totp')) redirect('/mfa');
+  if(!await hasWorkspaceAssurance(auth.client,auth.user)) redirect('/mfa');
   return auth;
 }

@@ -1,6 +1,6 @@
 import 'server-only';
 import {createClient} from '@supabase/supabase-js';
-import {config,db} from './supabase';
+import {config,db,hasWorkspaceAssurance} from './supabase';
 
 export function privateJson(data:unknown,status=200){
   return Response.json(data,{status,headers:{'Cache-Control':'private, no-store','Vary':'Authorization, Cookie'}});
@@ -22,9 +22,7 @@ export async function apiSession(request:Request){
   const {data,error}=await client.auth.getUser(bearer);
   if(error||!data.user) return {response:privateJson({error:'Sign in required.'},401)} as const;
   if(!data.user.email_confirmed_at) return {response:privateJson({error:'Email verification required.'},403)} as const;
-  const verified=data.user.factors?.some(factor=>factor.status==='verified'&&factor.factor_type==='totp');
-  const aal=await client.auth.mfa.getAuthenticatorAssuranceLevel(bearer);
-  if(aal.error||!verified||aal.data.currentLevel!=='aal2'){
+  if(!await hasWorkspaceAssurance(client,data.user,bearer)){
     return {response:privateJson({error:'Authenticator verification required.'},403)} as const;
   }
   return {session:{client,user:data.user}} as const;
