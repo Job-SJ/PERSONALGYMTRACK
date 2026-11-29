@@ -20,9 +20,6 @@ for(const entry of pendingInvitations.values()) registrations.set(entry.id,entry
 const stateFor=id=>registrations.get(id);
 const factorId='30000000-0000-4000-8000-000000000003';
 const secret='synthetic fixture signing material';
-const setupKey='SYNTHETICKEY';
-const setupUri='otpauth://totp/PERSONALGYMTRACK:synthetic?secret='+setupKey+'&issuer=PERSONALGYMTRACK';
-const setupQr=readFileSync(new URL('./synthetic-enrollment.svg',import.meta.url),'utf8');
 const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam',year:'numeric',month:'2-digit',day:'2-digit'});
 const today=format.format(new Date());
 const on=(offset)=>new Date(Date.parse(today)+offset*86400000).toISOString().slice(0,10);
@@ -79,6 +76,9 @@ function rows(table,id){
 }
 
 if(process.env.PGT_FIXTURE_LISTEN==='1'){
+  const setupKey='SYNTHETICKEY';
+  const setupUri='otpauth://totp/PERSONALGYMTRACK:synthetic?secret='+setupKey+'&issuer=PERSONALGYMTRACK';
+  const setupQr=readFileSync('e2e-private/synthetic-enrollment.svg','utf8');
   const server=createServer(async(request,response)=>{
     const url=new URL(request.url,'http://127.0.0.1:'+fixturePort);
     let incoming='';
