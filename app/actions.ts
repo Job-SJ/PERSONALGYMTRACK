@@ -4,7 +4,7 @@ import {localeCookie,resolveLocale} from '../lib/format';
 import {redirect} from 'next/navigation';
 import {revalidatePath} from 'next/cache';
 import {z} from 'zod';
-import {configured,config,db,publicRegistration,session,turnstileSiteKey,verifiedSession} from '../lib/supabase';
+import {configured,config,db,publicRegistration,registrationAvailability,session,turnstileSiteKey,verifiedSession} from '../lib/supabase';
 import {hevy,HevyError} from '../lib/hevy';
 import {runSync} from '../lib/sync';
 import {connectHevy} from '../lib/hevy-connection';
@@ -49,16 +49,21 @@ export async function logout(){
   redirect('/');
 }
 export async function register(form:FormData){
-  if(!publicRegistration()) redirect('/login');
+  if(!publicRegistration()) redirect('/register');
   if(captchaMissing(form)) redirect('/register?status=captcha');
   const input=z.object({email:emailAddress,password:newPassword}).safeParse(Object.fromEntries(form));
   if(!input.success) redirect('/register?status=invalid');
-  if(!await reserveAuthRequest('register')) redirect('/verify?sent=1');
+  if(!await reserveAuthRequest('register')) redirect('/verify?sent=signup');
   const client=await db();
   const {data,error}=await client.auth.signUp({...input.data,options:{captchaToken:captcha(form)}});
-  if(data.session) await client.auth.signOut({scope:'local'});
+  if(data.session){
+    try{await client.auth.signOut({scope:'local'});}
+    finally{await clearAuthCookies();}
+    redirect('/register?status=unavailable');
+  }
   if(error?.code==='captcha_failed') redirect('/register?status=captcha');
-  redirect('/verify?sent=1');
+  if(error?.code==='signup_disabled') redirect('/register?status=unavailable');
+  redirect('/verify?sent=signup');
 }
 export async function sendReset(form:FormData) {
   if(captchaMissing(form)) redirect('/reset?status=captcha');
@@ -79,17 +84,21 @@ export async function resendVerification(form:FormData) {
   redirect('/verify?sent=1');
 }
 export async function confirmEmailLink(form:FormData) {
+  const invite=form.get('type')==='invite';
+  if(invite&&registrationAvailability()==='disabled') redirect('/register');
+  const invalidInvite='/auth/confirm?type=invite';
+  const expired=form.get('type')==='recovery'?'/reset?status=expired':invite?invalidInvite:'/verify?status=expired';
   const input=z.object({
     token_hash:z.string().regex(/^[A-Za-z0-9_-]{20,256}$/),
     type:z.enum(['signup','email','invite','recovery']),
-    password:newPassword.optional(),
   }).safeParse(Object.fromEntries(form));
-  if(!configured()||!input.success) redirect('/verify?status=expired');
-  const {type,token_hash,password}=input.data;
-  if(type==='invite'&&!password) redirect('/reset?status=expired');
+  if(!configured()||!input.success) redirect(expired);
+  const {type,token_hash}=input.data;
+  const password=type==='invite'?newPassword.safeParse(form.get('password')):null;
+  if(password&&!password.success) redirect(invalidInvite+'&status=password&token_hash='+token_hash);
   const client=await db();
   const {error}=await client.auth.verifyOtp({type,token_hash});
-  if(error) redirect(type==='recovery'?'/reset?status=expired':'/verify?status=expired');
+  if(error) redirect(expired);
   if(type==='recovery'){
     const {data}=await client.auth.getClaims();
     if(typeof data?.claims.session_id!=='string') redirect('/reset?status=failed');
@@ -98,11 +107,12 @@ export async function confirmEmailLink(form:FormData) {
     });
     redirect('/auth/new-password');
   }
-  if(password&&type==='invite'){
-    const result=await client.auth.updateUser({password});
+  if(password?.success){
+    const result=await client.auth.updateUser({password:password.data});
     if(result.error){
-      await client.auth.signOut({scope:'local'});
-      redirect('/reset?status=failed');
+      try{await client.auth.signOut({scope:'local'});}
+      finally{await clearAuthCookies();}
+      redirect('/reset?status=invite-password');
     }
   }
   redirect('/app');
@@ -148,7 +158,7 @@ export async function confirmMfa(_previous:Enrollment|null,form:FormData):Promis
   if(!input.success||!await reserveAuthRequest('mfa',user.id)) return {error:'code'};
   const result=await client.auth.mfa.challengeAndVerify({factorId:input.data.factor,code:input.data.code});
   if(result.error) return {error:'code'};
-  redirect('/app/account');
+  redirect('/app');
 }
 export async function verifyMfa(form:FormData) {
   const code=z.string().regex(/^\d{6}$/).safeParse(form.get('code'));

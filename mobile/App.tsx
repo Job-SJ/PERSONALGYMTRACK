@@ -11,7 +11,7 @@ import {Button,palette,ui} from './ui';
 
 type Mode='login'|'register'|'reset'|'verify';
 type Assurance='auth'|'enroll'|'mfa'|'ok';
-type AuthConfig={configured:boolean;registration:boolean;captcha:boolean};
+type AuthConfig={configured:boolean;registration:boolean;captcha:boolean;mode:'public'|'invite'|'disabled'};
 type Factor={id:string;friendly_name?:string};
 
 export default function App(){
@@ -38,7 +38,6 @@ function Gate(){
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [passwordRequired,setPasswordRequired]=useState(false);
-  const [onboarding,setOnboarding]=useState(false);
   const level=session&&checked?.token===session.access_token?checked.level:undefined;
 
   useEffect(()=>{
@@ -55,7 +54,7 @@ function Gate(){
       setSession(next);
       if(event==='PASSWORD_RECOVERY') setPasswordRequired(true);
       if(event==='SIGNED_OUT'){
-        setPasswordRequired(false);setPassword('');setCode('');setEnrollment(undefined);setOnboarding(false);
+        setPasswordRequired(false);setPassword('');setCode('');setEnrollment(undefined);
       }
     });
     const state=AppState.addEventListener('change',value=>{if(value==='active') client.auth.startAutoRefresh();else client.auth.stopAutoRefresh();});
@@ -99,7 +98,7 @@ function Gate(){
     finally{setBusy(false);}
   };
   const client=supabase;
-  const leave=async()=>{await signOutLocal();setSession(null);setMode('login');setOnboarding(false);};
+  const leave=async()=>{await signOutLocal();setSession(null);setMode('login');};
   const changeMode=(next:Mode)=>{setMode(next);setNotice('');setPassword('');setCaptcha('');setWidget(value=>value+1);};
   const passwordBytes=Array.from(password).reduce((total,character)=>{
     const value=character.codePointAt(0)??0;
@@ -118,9 +117,10 @@ function Gate(){
         setPassword('');
       }else if(mode==='register'&&settings.registration&&captchaToken){
         const result=await client.auth.signUp({email:address,password,options:{captchaToken}});
-        if(result.data.session) await leave();
+        if(result.data.session){await leave();throw new Error(t.registrationFailed);}
         if(result.error?.code==='captcha_failed') throw new Error(t.captcha);
-        changeMode('verify');setNotice(t.checkEmail);
+        if(result.error?.code==='signup_disabled') throw new Error(t.registrationFailed);
+        changeMode('verify');setNotice(t.confirmationAccepted);
       }else if(mode==='reset'){
         const result=await client.auth.resetPasswordForEmail(address,{captchaToken,redirectTo:authRedirect});
         if(result.error?.code==='captcha_failed') throw new Error(t.captcha);
@@ -136,18 +136,19 @@ function Gate(){
   if(!client||!validOrigin(appUrl)) return <SafeAreaView style={[ui.safe,{backgroundColor:p.bg}]}><View style={ui.content}>
     <Text style={[ui.title,{color:p.text}]}>{t.failed}</Text>
   </View></SafeAreaView>;
-  if(session&&level==='ok'&&!passwordRequired) return <Workspace key={session.user.id} session={session} signOut={leave} onboarding={onboarding}/>;
-  const currentMode=mode==='register'&&!settings?.registration?'login':mode;
+  if(session&&level==='ok'&&!passwordRequired) return <Workspace key={session.user.id} session={session} signOut={leave}/>;
+  const currentMode=mode;
   const needsPassword=currentMode==='login'||currentMode==='register';
   const title=passwordRequired?t.reset:level==='mfa'?t.mfaVerify:level==='enroll'?t.mfaSetup:
-    {login:t.welcome,register:t.register,reset:t.reset,verify:t.verify}[currentMode];
+    {login:t.login,register:t.register,reset:t.reset,verify:t.verify}[currentMode];
   const text=[ui.text,{color:p.muted}];
-  const input=[ui.input,{color:p.text,borderColor:p.line}];
+  const input=[ui.input,{color:p.text,borderColor:p.line,backgroundColor:p.raised}];
   return <SafeAreaView style={[ui.safe,{backgroundColor:p.bg}]}>
     <StatusBar barStyle={scheme==='light'?'dark-content':'light-content'}/>
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={ui.content}>
-      <Text style={[ui.section,{color:p.accent}]}>PERSONALGYMTRACK</Text>
-      <Text style={[ui.title,{color:p.text}]}>{title}</Text>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{flexGrow:1,justifyContent:'center',padding:20}}>
+      <View style={[ui.content,{width:'100%',maxWidth:400,alignSelf:'center',backgroundColor:p.panel,borderColor:p.line,borderWidth:1,borderRadius:13,padding:24}]}>
+      <Text style={{color:p.accent,fontSize:12,fontWeight:'700',letterSpacing:1.5}}>PERSONALGYMTRACK</Text>
+      <Text accessibilityRole="header" style={[ui.title,{color:p.text}]}>{title}</Text>
       {notice&&<Text accessibilityLiveRegion="polite" style={text}>{notice}</Text>}
       {session&&level===undefined&&!passwordRequired?null:passwordRequired&&session?<>
         <TextInput accessibilityLabel={t.newPassword} secureTextEntry autoComplete="new-password" placeholder={t.newPassword} placeholderTextColor={p.muted}
@@ -186,17 +187,24 @@ function Gate(){
             const factorId=enrollment?.id??selected;
             if(!factorId) throw new Error(t.failed);
             if((await client.auth.mfa.challengeAndVerify({factorId,code})).error) throw new Error(t.failed);
-            setOnboarding(Boolean(enrollment));setEnrollment(undefined);setCode('');
+            setEnrollment(undefined);setCode('');
           })}/>
         </>}
         <Text style={text}>{t.recoveryHint}</Text>
       </>:<>
+        {settings?.registration&&(currentMode==='login'||currentMode==='register')&&<View style={ui.row}>
+          {(['login','register'] as const).map(item=><Text key={item} accessibilityRole="link" accessibilityState={{selected:currentMode===item}}
+            onPress={()=>{if(!busy&&currentMode!==item) changeMode(item);}}
+            style={{color:currentMode===item?p.text:p.accent,fontSize:14,fontWeight:currentMode===item?'700':'400',paddingVertical:12}}>
+            {item==='login'?t.login:t.register}
+          </Text>)}
+        </View>}
         <TextInput accessibilityLabel={t.email} placeholder={t.email} placeholderTextColor={p.muted} keyboardType="email-address" autoCapitalize="none"
           autoComplete="email" style={input} value={email} onChangeText={setEmail} maxLength={254}/>
         {needsPassword&&<TextInput accessibilityLabel={t.password} placeholder={t.password} placeholderTextColor={p.muted} secureTextEntry
           autoComplete={currentMode==='register'?'new-password':'current-password'} style={input} value={password} onChangeText={setPassword} maxLength={currentMode==='register'?72:1024}/>}
         {currentMode==='register'&&<Text style={text}>{t.passwordHint}</Text>}
-        {settings?.captcha&&<WebView key={widget} containerStyle={{height:112,flex:0}} style={{backgroundColor:p.bg}} source={{uri:appUrl+'/auth/challenge'}}
+        {settings?.captcha&&<WebView key={widget} containerStyle={{height:160,flex:0}} style={{backgroundColor:p.bg}} source={{uri:appUrl+'/auth/challenge'}}
           originWhitelist={[appUrl,'https://challenges.cloudflare.com']} javaScriptEnabled domStorageEnabled
           setSupportMultipleWindows={false}
           onShouldStartLoadWithRequest={request=>request.url===appUrl+'/auth/challenge'||(!request.isTopFrame&&request.url.startsWith('https://challenges.cloudflare.com/'))}
@@ -209,13 +217,14 @@ function Gate(){
           disabled={busy||!settings||!email.trim()||(needsPassword&&!password)||(currentMode==='register'&&!passwordValid)||(settings.captcha&&!captcha)}
           action={()=>void operation(submit)}/>
         <View style={ui.row}>
-          {currentMode!=='login'&&<Button p={p} text={t.login} disabled={busy} action={()=>changeMode('login')}/>}
-          {currentMode!=='reset'&&<Button p={p} text={t.forgot} disabled={busy} action={()=>changeMode('reset')}/>}
-          {currentMode!=='verify'&&<Button p={p} text={t.verify} disabled={busy} action={()=>changeMode('verify')}/>}
-          {settings?.registration&&currentMode!=='register'&&<Button p={p} text={t.register} disabled={busy} action={()=>changeMode('register')}/>}
+          {(currentMode==='reset'||currentMode==='verify')&&<Button p={p} text={t.login} disabled={busy} action={()=>changeMode('login')}/>}
+          {currentMode==='login'&&<Button p={p} text={t.forgot} disabled={busy} action={()=>changeMode('reset')}/>}
+          {currentMode==='login'&&(settings?.registration||notice===t.loginFailed)&&<Button p={p} text={t.verify} disabled={busy} action={()=>changeMode('verify')}/>}
         </View>
+        {currentMode==='login'&&settings?.mode==='invite'&&<Text style={text}>{t.invitationRequired}</Text>}
       </>}
       {session&&<Button p={p} text={t.logout} disabled={busy} action={()=>void operation(leave)}/>}
+      </View>
     </ScrollView>
   </SafeAreaView>;
 }

@@ -46,11 +46,11 @@ async function setPushRegistration(session:Session,enabled:boolean){
   else await SecureStore.deleteItemAsync(registrationKey);
 }
 
-export function Workspace({session,signOut,onboarding=false}:{session:Session;signOut:()=>Promise<void>;onboarding?:boolean}){
+export function Workspace({session,signOut}:{session:Session;signOut:()=>Promise<void>}){
   const scheme=useColorScheme();
   const nl=Intl.DateTimeFormat().resolvedOptions().locale.startsWith('nl');
   const t=authCopy(nl);
-  const [tab,setTab]=useState<MobileTab>(onboarding?'Settings':'Today');
+  const [tab,setTab]=useState<MobileTab>('Today');
   const [data,setData]=useState<MobileOverview>();
   const [inbox,setInbox]=useState<Inbox>();
   const [error,setError]=useState('');

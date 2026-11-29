@@ -2,13 +2,13 @@ import 'server-only';
 import {createServerClient} from '@supabase/ssr';
 import {cookies} from 'next/headers';
 import {redirect} from 'next/navigation';
-import {authCookieOptions,configuredSupabase,registrationMode} from './connection-env';
+import {authCookieOptions,configuredSupabase,registrationAvailability} from './connection-env';
 
 export const config=()=>configuredSupabase();
 export const configured=()=>Boolean(config());
-export {registrationMode} from './connection-env';
+export {registrationAvailability} from './connection-env';
 export const turnstileSiteKey=()=>process.env.PGT_TURNSTILE_SITE_KEY?.trim()||'';
-export const publicRegistration=()=>configured()&&registrationMode()==='public'&&Boolean(turnstileSiteKey());
+export const publicRegistration=()=>registrationAvailability()==='public';
 export async function db() {
   const connection=config();
   if (!connection) throw new Error('The Supabase connection configuration is invalid.');

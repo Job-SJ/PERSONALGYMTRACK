@@ -481,13 +481,24 @@ a.row:hover,.rows summary:hover{background:var(--raised)}.sidebar nav a[aria-cur
 }
 @media(min-width:680px){.notification-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .auth-flow{background:var(--bg);color:var(--text)}
-.auth-flow .auth-box{width:min(100%,380px);padding:12px;border:0;background:transparent}
-.auth-flow .form{margin-top:20px}
-.auth-links{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:18px}
-.auth-links a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.auth-flow .auth-box{width:min(100%,400px);padding:clamp(20px,5vw,30px)}
+.auth-brand{display:flex;align-items:center;gap:9px;color:var(--accent);margin-bottom:20px}
+.auth-flow h1{font-size:clamp(1.65rem,6vw,2rem);line-height:1.12;letter-spacing:-.04em}
+.auth-flow .form{margin-top:20px;gap:14px}
+.auth-flow .form :is(input:not([type=checkbox]),select){min-height:44px;background:var(--raised);border-color:var(--auth-input-line)}
+.auth-flow .form>.button{width:100%;min-height:44px}
+.auth-flow :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.auth-flow [role=alert]{border-inline-start:2px solid var(--accent);padding-inline-start:10px;color:var(--text)}
+.auth-flow .auth-note{font-size:.85rem;margin:10px 0 0;padding-top:14px;border-top:1px solid var(--line)}
+.auth-links,.auth-switch{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px;font-size:.875rem}
+.auth-links a,.auth-switch a{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.auth-switch{border-bottom:1px solid var(--line)}
+.auth-switch a{text-decoration:none;border-bottom:2px solid transparent}
+.auth-switch a[aria-current=page]{color:var(--text);border-color:var(--accent);font-weight:700}
+.auth-flow{--auth-input-line:#697783}
 .auth-challenge{padding:8px}
 @media(prefers-color-scheme:light){
-  .auth-flow,.auth-challenge{color-scheme:light;--bg:#f3f5ef;--panel:#fff;--raised:#e8eee1;--line:#ced7c8;--text:#19251d;--muted:#536255;--accent:#436313;--accent-ink:#fff}
+  .auth-flow,.auth-challenge{color-scheme:light;--bg:#f3f5ef;--panel:#fff;--raised:#f3f5ef;--line:#ced7c8;--text:#19251d;--muted:#536255;--accent:#436313;--accent-ink:#fff;--auth-input-line:#808d7d}
 }
 .auth-flow label.auth-checkbox{display:flex;flex-direction:row;align-items:center;gap:8px}
 .auth-flow .auth-checkbox input{width:auto;min-height:0}

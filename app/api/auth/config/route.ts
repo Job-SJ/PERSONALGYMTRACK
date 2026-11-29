@@ -1,6 +1,7 @@
-import {configured,publicRegistration,turnstileSiteKey} from '../../../../lib/supabase';
+import {configured,registrationAvailability,turnstileSiteKey} from '../../../../lib/supabase';
 
 export function GET(){
-  return Response.json({configured:configured(),registration:publicRegistration(),captcha:Boolean(turnstileSiteKey())},
+  const mode=registrationAvailability();
+  return Response.json({configured:configured(),registration:mode==='public',mode,captcha:Boolean(turnstileSiteKey())},
     {headers:{'Cache-Control':'no-store'}});
 }

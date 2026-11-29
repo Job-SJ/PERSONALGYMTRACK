@@ -64,6 +64,9 @@ jobs:
       - run: npm run test:e2e:private -- auth-signup.spec.ts
         env:
           PGT_AUTH_PUBLIC_E2E: '1'
+      - run: npm run test:e2e:private -- auth-signup.spec.ts
+        env:
+          PGT_AUTH_DISABLED_E2E: '1'
       - run: npm audit --audit-level=high
 
   mobile:

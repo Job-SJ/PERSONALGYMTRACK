@@ -1,5 +1,4 @@
-import Link from 'next/link';
-import {Activity,Dumbbell,Layers3,Shield} from 'lucide-react';
+import {redirect} from 'next/navigation';
 import {configured} from '../lib/supabase';
 import {Body,Dashboard,GoalView,IntegrationView,SettingsView,TrainingView,rangeValue} from '../components/views';
 import {Shell} from '../components/shell';
@@ -24,5 +23,5 @@ export default async function Home({searchParams}:{searchParams:Promise<AthleteQ
     tab && tab!=='dashboard'?<TrainingView data={data} tab={tab} slug={tab==='muscles'?muscle:undefined} days={range} preview/>:
     <Dashboard {...data} days={range} intelligence={intelligencePeriod(intelligence)} syncAt={null} preview/>}</Shell>;
   }
-  return <main className="auth"><div className="auth-box"><Dumbbell size={33}/><p className="eyebrow">PERSONALGYMTRACK</p><h1>Understand your training.</h1><p>Explore the strength, volume and consistency behind your workouts.</p><div className="auth-features"><span><Activity/> Performance over time</span><span><Layers3/> Muscle-by-muscle analysis</span><span><Shield/> Private training data</span></div><Link className="button" href="/login">Sign in</Link></div></main>;
+  redirect('/login');
 }

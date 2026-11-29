@@ -9,6 +9,12 @@ export const unverifiedUser='80000000-0000-4000-8000-000000000008';
 export const unenrolledUser='90000000-0000-4000-8000-000000000009';
 const lifecycleUser='a0000000-0000-4000-8000-000000000010';
 const lifecycle={verified:false,enrolled:false,password:'synthetic-password',deleted:false};
+const registrations=new Map();
+const pendingInvitations=new Map(['desktop','mobile'].map((device,index)=>[
+  'synthetic-invite-'+device,{id:'b0000000-0000-4000-8000-00000000000'+index,email:'invite-'+device+'@example.invalid',verified:false},
+]));
+for(const entry of pendingInvitations.values()) registrations.set(entry.id,entry);
+const stateFor=id=>id===lifecycleUser?lifecycle:registrations.get(id);
 const factorId='30000000-0000-4000-8000-000000000003';
 const secret='synthetic fixture signing material';
 const format=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam',year:'numeric',month:'2-digit',day:'2-digit'});
@@ -23,9 +29,9 @@ const coachConversations=new Map();
 const coachTurns=new Map();
 const confirmedFoods=new Map();
 const signupAttempts=new Map();
-const account=(id)=>({id,aud:'authenticated',role:'authenticated',email:id===userOne?'one@example.invalid':'two@example.invalid',created_at:created,
-  email_confirmed_at:id===unverifiedUser||(id===lifecycleUser&&!lifecycle.verified)?null:created,
-  app_metadata:{provider:'email'},user_metadata:{},factors:id===unenrolledUser||(id===lifecycleUser&&!lifecycle.enrolled)?[]:factors});
+const account=(id)=>({id,aud:'authenticated',role:'authenticated',email:stateFor(id)?.email??(id===userOne?'one@example.invalid':'two@example.invalid'),created_at:created,
+  email_confirmed_at:id===unverifiedUser||stateFor(id)?.verified===false?null:created,
+  app_metadata:{provider:'email'},user_metadata:{},factors:id===unenrolledUser||(stateFor(id)&&!stateFor(id).enrolled)?[]:factors});
 const base=(value)=>Buffer.from(JSON.stringify(value)).toString('base64url');
 export function accessToken(id,aal='aal2'){
   const header=base({typ:'JWT',alg:'HS256'});
@@ -83,16 +89,26 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
       const attempts=(signupAttempts.get(body.email)??0)+1;
       signupAttempts.set(body.email,attempts);
       if(attempts>1) return send(429,{code:'over_email_send_rate_limit',msg:'Email limit'});
-      return send(200,{...account(unverifiedUser),email:body.email});
+      const id='c0000000-0000-4000-8000-'+String(signupAttempts.size).padStart(12,'0');
+      registrations.set(id,{id,email:body.email,password:body.password,verified:false});
+      return send(200,account(id));
     }
     if(url.pathname==='/auth/v1/token'&&url.searchParams.get('grant_type')==='password'){
-      const id=body.email==='two@example.invalid'?userTwo:body.email==='unenrolled@example.invalid'?unenrolledUser:
-        body.email==='lifecycle@example.invalid'?lifecycleUser:userOne;
-      if(body.password!==(id===lifecycleUser?lifecycle.password:'synthetic-password')||
-        (id===lifecycleUser&&(!lifecycle.verified||lifecycle.deleted))) return send(400,{message:'Invalid credentials'});
+      const registration=[...registrations.values()].find(row=>row.email===body.email);
+      const id=registration?.id??(body.email==='two@example.invalid'?userTwo:body.email==='unenrolled@example.invalid'?unenrolledUser:
+        body.email==='lifecycle@example.invalid'?lifecycleUser:userOne);
+      const state=stateFor(id);
+      if(body.password!==(state?state.password:'synthetic-password')||
+        (state&&(!state.verified||state.deleted))) return send(400,{message:'Invalid credentials'});
       return send(200,signIn(id,id===userOne?'aal2':'aal1'));
     }
     if(url.pathname==='/auth/v1/verify'){
+      const registration=body.type==='invite'?pendingInvitations.get(body.token_hash):body.type==='email'?
+        [...registrations.values()].find(row=>row.id.startsWith('c')&&body.token_hash==='synthetic-confirm-'+row.email.split('@')[0]):undefined;
+      if(registration&&!registration.verified){
+        registration.verified=true;
+        return send(200,signIn(registration.id,'aal1'));
+      }
       if(body.token_hash==='synthetic-confirm-lifecycle'&&body.type==='email'&&!lifecycle.verified){
         lifecycle.verified=true;
         return send(200,signIn(lifecycleUser,'aal1'));
@@ -102,19 +118,21 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
     }
     if(url.pathname==='/auth/v1/user'){
       if(!claims||(claims.sub===lifecycleUser&&lifecycle.deleted)) return send(401,{message:'Invalid session'});
-      if(claims.sub===lifecycleUser&&request.method==='PUT'){
-        if(lifecycle.enrolled&&claims.aal!=='aal2') return send(401,{code:'insufficient_aal',message:'Authenticator required'});
-        lifecycle.password=body.password;
+      const state=stateFor(claims.sub);
+      if(state&&request.method==='PUT'){
+        if(state.enrolled&&claims.aal!=='aal2') return send(401,{code:'insufficient_aal',message:'Authenticator required'});
+        state.password=body.password;
       }
       return send(200,account(claims.sub));
     }
-    if(url.pathname==='/auth/v1/factors'&&claims?.sub===lifecycleUser){
+    if(url.pathname==='/auth/v1/factors'&&stateFor(claims?.sub)){
       return send(200,{id:factorId,type:'totp',totp:{secret:'SYNTHETICKEY',uri:'otpauth://totp/synthetic',qr_code:'<svg xmlns="http://www.w3.org/2000/svg"/>'}});
     }
-    if(url.pathname.endsWith('/challenge')&&[userTwo,lifecycleUser].includes(claims?.sub)) return send(200,{id:'synthetic-challenge',expires_at:Math.floor(Date.now()/1000)+300});
-    if(url.pathname.endsWith('/verify')&&[userTwo,lifecycleUser].includes(claims?.sub)){
+    if(url.pathname.endsWith('/challenge')&&(claims?.sub===userTwo||stateFor(claims?.sub))) return send(200,{id:'synthetic-challenge',expires_at:Math.floor(Date.now()/1000)+300});
+    if(url.pathname.endsWith('/verify')&&(claims?.sub===userTwo||stateFor(claims?.sub))){
       if(body.code!=='123456') return send(400,{message:'Invalid code'});
-      if(claims.sub===lifecycleUser) lifecycle.enrolled=true;
+      const state=stateFor(claims.sub);
+      if(state) state.enrolled=true;
       return send(200,signIn(claims.sub,'aal2'));
     }
     if(url.pathname==='/auth/v1/logout'&&claims) return send(200,{});

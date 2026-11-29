@@ -18,7 +18,7 @@ export function Turnstile({siteKey,retry,native=false}:{siteKey:string;retry:str
     const api=browser.turnstile;
     if(!ready||!api||!root.current) return;
     const id=api.render(root.current,{
-      sitekey:siteKey,theme:'auto',size:'flexible',
+      sitekey:siteKey,theme:'auto',size:root.current.clientWidth<300?'compact':'flexible',
       'response-field':!native,
       callback:(token:string)=>browser.ReactNativeWebView?.postMessage(token),
       'expired-callback':()=>browser.ReactNativeWebView?.postMessage(''),

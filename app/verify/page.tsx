@@ -7,7 +7,7 @@ export default async function Verify({searchParams}:{searchParams:Promise<{sent?
   const {sent,status}=await searchParams;
   const t=authCopy(await authLocale());
   return <AuthFrame title={t.verify}>
-    {sent&&<p role="status">{t.checkEmail}</p>}
+    {sent&&<p role="status">{sent==='signup'?t.confirmationAccepted:t.checkEmail}</p>}
     {status&&<p role="alert">{status==='expired'?t.expired:t.captcha}</p>}
     <form className="form" action={resendVerification}><AuthFields/><button className="button">{t.resend}</button></form>
     <nav className="auth-links"><Link href="/login">{t.login}</Link></nav>

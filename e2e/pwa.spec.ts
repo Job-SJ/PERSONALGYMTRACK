@@ -10,7 +10,10 @@ test('PWA assets are served and privileged registration stays closed by default'
     expect(response.headers()['content-type']).toContain('image/png');
   }
   expect((await request.get('/sw.js')).headers()['cache-control']).toContain('no-store');
-  expect((await request.get('/register')).url()).toMatch(/\/login$/);
+  expect(await (await request.get('/api/auth/config')).json()).toMatchObject({configured:false,registration:false});
+  const registration=await request.get('/register');
+  expect(registration.url()).toMatch(/\/register$/);
+  expect(await registration.text()).toContain('Access by invitation');
   expect(await (await request.get('/api/health')).json()).toEqual({status:'ok'});
 });
 

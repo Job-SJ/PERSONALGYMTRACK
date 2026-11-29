@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {authCookieOptions,registrationMode} from '../lib/connection-env';
+import {authCookieOptions,registrationAvailability,registrationMode} from '../lib/connection-env';
 import {searchFoods} from '../app/nutrition-actions';
 
 vi.mock('../lib/supabase',()=>({session:vi.fn().mockResolvedValue({})}));
@@ -29,4 +29,16 @@ it('requires explicit registration mode even if a legacy public signup flag is s
   expect(registrationMode({PGT_REGISTRATION_MODE:'typo',PGT_PUBLIC_REGISTRATION:'true'})).toBe('invite');
   expect(registrationMode({PGT_REGISTRATION_MODE:'disabled'})).toBe('disabled');
   expect(registrationMode({PGT_REGISTRATION_MODE:'public'})).toBe('public');
+});
+
+it('keeps public registration closed on hosted Auth even when local signup flags are present',()=>{
+  const env={
+    PGT_REGISTRATION_MODE:'public',PGT_LOCAL_AUTH_SIGNUP:'1',PGT_TURNSTILE_SITE_KEY:'synthetic-site-key',
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_synthetic',
+    NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:54321',
+  };
+  expect(registrationAvailability(env)).toBe('public');
+  expect(registrationAvailability({...env,PGT_LOCAL_AUTH_SIGNUP:'0'})).toBe('disabled');
+  expect(registrationAvailability({...env,PGT_TURNSTILE_SITE_KEY:''})).toBe('disabled');
+  expect(registrationAvailability({...env,NEXT_PUBLIC_SUPABASE_URL:'https://example.supabase.co'})).toBe('disabled');
 });

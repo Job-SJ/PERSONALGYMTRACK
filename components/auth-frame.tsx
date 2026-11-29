@@ -1,5 +1,6 @@
 import {cookies,headers} from 'next/headers';
 import {Dumbbell} from 'lucide-react';
+import Link from 'next/link';
 import {authCopy} from '../lib/auth-copy';
 import {localeCookie} from '../lib/format';
 import {turnstileSiteKey} from '../lib/supabase';
@@ -12,9 +13,17 @@ export async function authLocale(){
 
 export async function AuthFrame({title,children}:{title:string;children:React.ReactNode}){
   return <main className="auth auth-flow" lang={await authLocale()?'nl':'en'}><div className="auth-box">
-    <Dumbbell size={28}/><p className="eyebrow">PERSONALGYMTRACK</p><h1>{title}</h1>
+    <div className="auth-brand"><Dumbbell size={22} aria-hidden="true"/><span className="eyebrow">PERSONALGYMTRACK</span></div>
+    <h1>{title}</h1>
     {children}
   </div></main>;
+}
+
+export function AuthNavigation({active,t}:{active:'login'|'register';t:ReturnType<typeof authCopy>}){
+  return <nav className="auth-switch" aria-label={t.account}>
+    <Link href="/login" aria-current={active==='login'?'page':undefined}>{t.login}</Link>
+    <Link href="/register" aria-current={active==='register'?'page':undefined}>{t.register}</Link>
+  </nav>;
 }
 
 export async function AuthFields({password}:{password?:'current'|'new'}){

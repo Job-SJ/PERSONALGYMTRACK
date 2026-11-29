@@ -8,7 +8,7 @@ export default async function Reset({searchParams}:{searchParams:Promise<{sent?:
   const t=authCopy(await authLocale());
   return <AuthFrame title={t.reset}>
     {sent&&<p role="status">{t.resetSent}</p>}
-    {status&&<p role="alert">{status==='captcha'?t.captcha:status==='expired'?t.expired:t.failed}</p>}
+    {status&&<p role="alert">{status==='captcha'?t.captcha:status==='expired'?t.expired:status==='invite-password'?t.invitationPasswordFailed:t.failed}</p>}
     <form className="form" action={sendReset}><AuthFields/><button className="button">{t.sendReset}</button></form>
     <nav className="auth-links"><Link href="/login">{t.login}</Link></nav>
   </AuthFrame>;
