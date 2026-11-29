@@ -28,6 +28,7 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     await sql.exec(await readFile(new URL('../supabase/migrations/202611280001_coach_chat.sql',import.meta.url),'utf8'));
     await sql.exec(await readFile(new URL('../supabase/migrations/202611280002_coach_evidence.sql',import.meta.url),'utf8'));
     await sql.exec(await readFile(new URL('../supabase/migrations/202611280003_hevy_workout_metadata.sql',import.meta.url),'utf8'));
+    await sql.exec(await readFile(new URL('../supabase/migrations/202611290002_coach_chat_pacing.sql',import.meta.url),'utf8'));
     const [tableCheck,policies,constraints,indexes,rpcCheck]=await sql.exec(await readFile(new URL('../supabase/tests/schema_check.sql',import.meta.url),'utf8'));
     expect(tableCheck.rows).toHaveLength(8);
     for(const table of tableCheck.rows) expect(table).toMatchObject({
@@ -89,6 +90,7 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     await expect(sql.query('select envelope from public.integration_credentials')).rejects.toThrow(/permission denied/);
     await expect(sql.query("select public.reserve_integration_attempt($1,'hevy_connection')",[owner])).rejects.toThrow(/permission denied/);
     await expect(sql.query('select * from public.coach_usage')).rejects.toThrow(/permission denied/);
+    await expect(sql.query('select public.reserve_coach_turn($1,$2,0)',[owner,other])).rejects.toThrow(/permission denied/);
     await expect(sql.query('select * from public.coach_settings')).rejects.toThrow(/permission denied/);
     await expect(sql.query('select * from public.push_registrations')).rejects.toThrow(/permission denied/);
     await expect(sql.query('select * from public.claim_notification_accounts(10)')).rejects.toThrow(/permission denied/);
@@ -189,12 +191,16 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     expect((await sql.query('select envelope from public.integration_credentials where user_id=$1',[owner])).rows).toEqual([{envelope:null}]);
     await sql.query("insert into public.coach_settings(user_id,enabled,consent_at,model,endpoint,credential_source,prompt_price,completion_price,monthly_micros,revision) values ($1,true,now(),'synthetic/model','synthetic','personal',0,0,100,$2)",[owner,other]);
     const spend=(requester:string,revision:string,cost:number)=>sql.query('select public.reserve_coach_request($1,$2,$3) as id',[requester,revision,cost]);
+    const reserveTurn=(requester:string,revision:string,cost:number)=>sql.query('select public.reserve_coach_turn($1,$2,$3) as result',[requester,revision,cost]);
     expect((await spend(other,other,1)).rows).toEqual([{id:null}]);
     expect((await spend(owner,owner,1)).rows).toEqual([{id:null}]);
     expect((await spend(owner,other,101)).rows).toEqual([{id:null}]);
     expect((await spend(owner,other,90)).rows[0]).toEqual({id:expect.any(String)});
     expect((await spend(owner,other,0)).rows).toEqual([{id:null}]);
-    await sql.query("update public.coach_usage set created_at=now()-interval '30 seconds' where user_id=$1",[owner]);
+    expect((await reserveTurn(owner,other,0)).rows).toEqual([{result:{reason:'cooldown'}}]);
+    expect((await reserveTurn(owner,owner,0)).rows).toEqual([{result:{reason:'settings'}}]);
+    await sql.query("update public.coach_usage set created_at=now()-interval '3 seconds',billed_micros=80,unconfirmed_micros=10 where user_id=$1",[owner]);
+    expect((await reserveTurn(owner,other,11)).rows).toEqual([{result:{reason:'monthly_budget'}}]);
     expect((await spend(owner,other,11)).rows).toEqual([{id:null}]);
     expect((await spend(owner,other,10)).rows[0]).toEqual({id:expect.any(String)});
     const putConversation=(user:string)=>sql.query('insert into public.coach_conversations(id,user_id) values ($1,$1)',[user]);
@@ -226,6 +232,8 @@ it('applies migrations, isolates two owners, and requires AAL2 after TOTP verifi
     await sql.query('delete from public.coach_conversations where id=$1 and user_id=$1',[owner]);
     expect((await sql.query('select prompt from public.coach_turns')).rows).toEqual(expect.arrayContaining([{prompt:'Synthetic other message'},{prompt:'Synthetic legacy conversation'}]));
     expect((await sql.query('select count(*)::int as count from public.coach_usage where user_id=$1',[owner])).rows).toEqual([{count:2}]);
+    await sql.query('insert into public.coach_usage(user_id,reserved_micros,billed_micros) select $1,0,0 from generate_series(1,238)',[owner]);
+    expect((await reserveTurn(owner,other,0)).rows).toEqual([{result:{reason:'monthly_requests'}}]);
     await sql.query("insert into public.notification_preferences(user_id,timezone,reminder_time,quiet_start,quiet_end,categories) values ($1,'Europe/Amsterdam','19:00','22:00','08:00',array['weekly'])",[owner]);
     expect((await sql.query('select user_id from public.claim_notification_accounts(10)')).rows).toEqual([{user_id:owner}]);
     expect((await sql.query('select user_id from public.claim_notification_accounts(10)')).rows).toEqual([]);

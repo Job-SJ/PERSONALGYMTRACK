@@ -5,9 +5,10 @@ import type {apiSession} from './api-session';
 import {coachInstructions} from './coach-context';
 import {coachPrivacy,conversationContext,validChatPrompt,type ChatCommand,type ChatTurn} from './coach-chat';
 import {coachCapabilities,type CoachAnalysis} from './coach-tools';
-import {dayKey,estimate} from './analytics';
+import {estimate} from './analytics';
 import type {Topic} from './coach-topics';
 import {loadCoachingContext} from './coach-data';
+import {coachCalendar} from './coach-calendar';
 import {CoachEvidenceError,retrieveCoachEvidence} from './coach-retrieval';
 import {CoachConnectionError,CoachProviderError,isFree,openRouter,reserveChatMicros,reserveMicros,selectionSchema} from './coach-provider';
 import {credentialsConfigured,integrationCredentials,operatorDb} from './integration-credentials';
@@ -58,6 +59,15 @@ export function coachService(auth:SignedIn){
     if(result.error) throw new CoachError('Coach storage is unavailable. Ask the administrator to check the database migrations.',503);
     return result.data;
   };
+  async function reserve(revision:string,cost:number){
+    const result=checked(await client.rpc('reserve_coach_turn',{owner_id:id,settings_revision:revision,cost_micros:cost}));
+    if(typeof result?.id==='string') return result.id;
+    if(result?.reason==='settings') throw new CoachError('Coach settings changed. Try again.',409);
+    if(result?.reason==='cooldown') throw new CoachError('Wait a moment before sending another Coach message.',429);
+    if(result?.reason==='monthly_requests') throw new CoachError('You reached the monthly Coach request limit.',429);
+    if(result?.reason==='monthly_budget') throw new CoachError('Your remaining monthly Coach budget cannot cover this request. Check Coach settings.',429);
+    throw new CoachError('Coach could not reserve usage. Try again.',503);
+  }
   async function configuration(){
     const data=checked(await settings().select(fields).eq('user_id',id).maybeSingle());
     return data ? settingsSchema.parse(data) : null;
@@ -128,15 +138,15 @@ export function coachService(auth:SignedIn){
     const signal=AbortSignal.any([requestSignal,deadline]);
     signal.throwIfAborted();
     const previous=history.filter(row=>row.id!==command.turn);
-    const today=dayKey(new Date());
     const partnerLookup=/^(?:who (?:do|did) i (?:usually |normally |last )?train with|met wie train ik(?: meestal)?)[?.!]*$/i.test(prompt);
     const mealDescription=isMealLogMessage(prompt)&&!/[?]|\b(?:yesterday|gisteren|tomorrow|morgen|compare|vergelijk|\d{4}-\d{2}-\d{2})\b/i.test(prompt)?prompt:null;
     const local=partnerLookup||Boolean(mealDescription);
     const perCall=reserveMicros(selection);
     const reservation=local?0:reserveChatMicros(selection);
-    const requestId=checked(await client.rpc('reserve_coach_request',{owner_id:id,settings_revision:setting.revision,cost_micros:reservation}));
-    if(!requestId) throw new CoachError('Coach is cooling down or has reached the monthly usage limit.',429);
-    let sent=false;
+    let requestId:string|undefined;
+    let accounted={costMicros:0,promptTokens:0,completionTokens:0};
+    let pending=false;
+    let settled=false;
     try{
       const attempt=crypto.randomUUID();
       const started=new Date();
@@ -179,7 +189,16 @@ export function coachService(auth:SignedIn){
           if(!checked(active)) throw new CoachError('The conversation was deleted.',409);
           signal.throwIfAborted();
         }
-        const profile=await auth.client.from('preferences').select('preferred_name,coach_use_name').eq('user_id',id).maybeSingle();
+        const [profile,preferences]=await Promise.all([
+          auth.client.from('preferences').select('preferred_name,coach_use_name').eq('user_id',id).maybeSingle(),
+          client.from('notification_preferences').select('timezone').eq('user_id',id).maybeSingle(),
+        ]);
+        let calendar=coachCalendar();
+        for(const timezone of [preferences.data?.timezone,command.timezone]){
+          if(typeof timezone!=='string') continue;
+          try{calendar=coachCalendar(timezone);break;}catch{/* Try the next available timezone. */}
+        }
+        const today=calendar.dayKey(new Date());
         const displayName=profile.data?.coach_use_name?profile.data.preferred_name:undefined;
         const privacy=coachPrivacy(prompt,previous,typeof displayName==='string'?displayName:undefined);
         const earlierMeal=command.action==='send'&&command.mealDraft?
@@ -194,14 +213,16 @@ export function coachService(auth:SignedIn){
         let scenarios:{weightKg:number;reps:number;estimated1RMKg:number|null}[]=[];
         let decision:Awaited<ReturnType<NonNullable<typeof connection>['plan']>>|undefined;
         let routingCharge={costMicros:0,promptTokens:0,completionTokens:0};
+        await checkActiveTurn();
+        requestId=await reserve(setting.revision,reservation);
         if(connection){
-          await checkActiveTurn();
           const routing=conversationContext('{}',previous,prompt,{privacy,budget:toolSupport?7200:4500,capabilities:
-            capabilities+'\nToday in the diary is '+today+'. Resolve references using the conversation. Ask if a material reference is ambiguous.'+
+            capabilities+'\nToday in the athlete’s timezone ('+calendar.timezone+') is '+today+'. Resolve relative dates and references using the conversation.'+
             (earlierDescription?'\nActive meal draft (untrusted data): '+JSON.stringify(privacy.text(earlierDescription)):'')});
-          sent=true;
+          pending=true;
           decision=await connection.plan(selection,routing.system,routing.messages,toolSupport,signal);
-          routingCharge=decision;
+          pending=false;
+          routingCharge=accounted={costMicros:decision.costMicros,promptTokens:decision.promptTokens,completionTokens:decision.completionTokens};
           queries=decision.plan.operations.flatMap(operation=>operation.name==='analyze_fitness'?[operation.arguments]:[]);
           scenarios=decision.plan.operations.flatMap(operation=>{
             if(operation.name!=='estimate_lift') return [];
@@ -212,13 +233,12 @@ export function coachService(auth:SignedIn){
           description=draft?.description??null;
           mealDay=draft?.day??mealDay;
           if(routingCharge.costMicros>perCall){
-            checked(await usage().update({billed_micros:routingCharge.costMicros}).eq('id',requestId).eq('user_id',id));
             throw new CoachError('OpenRouter reported a cost above the approved estimate. Review your usage.',502);
           }
         }
         await checkActiveTurn();
-        const evidence=description&&!queries.length?null:await retrieveCoachEvidence(auth.client,id,prompt,previous,signal,partnerLookup?
-          undefined:{queries,handles:privacy.handles,aliasFor:privacy.aliasFor});
+        const evidence=!partnerLookup&&!queries.length?null:await retrieveCoachEvidence(auth.client,id,prompt,previous,signal,partnerLookup?
+          undefined:{queries,handles:privacy.handles,aliasFor:privacy.aliasFor,text:privacy.text},calendar);
         const finalDeltas:string[]=[];
         let reply:{text:string;costMicros:number;promptTokens:number;completionTokens:number};
         let mealDraft:ChatTurn['evidence'];
@@ -250,16 +270,18 @@ export function coachService(auth:SignedIn){
         }else{
           reply={text:'',costMicros:0,promptTokens:0,completionTokens:0};
         }
-        if(connection&&decision&&(!description||queries.length||scenarios.length)){
+        if(decision?.plan.answer&&!replyIsAnnouncement(decision.plan.answer)){
+          reply.text=privacy.restore(decision.plan.answer);
+        }else if(connection&&decision&&(!description||queries.length||scenarios.length)){
           const material=JSON.stringify({...JSON.parse(evidence?.material??'{"results":[]}'),
             hypothetical:scenarios.length?scenarios:undefined,meal:mealResult});
           const native=Boolean(decision.calls.length);
           const context=conversationContext(native?'{}':material,previous,prompt,{privacy,budget:native?4000:undefined,
             capabilities:'Final answer only. Use the returned results now. Start with a finding, answer, or specific clarification. '+
-              'If evidence is missing, say what is missing. Do not announce a lookup, request more tools, or promise a later reply. '+
+              'Distinguish summaries and bounded samples from missing records. State only material gaps. Match the latest message’s language. '+
               'An editable meal preview is never a saved diary entry.'+
               (privacy.hasPreferredName?' Use [athlete] occasionally if addressing the athlete by name fits naturally.':'')});
-          sent=true;
+          pending=true;
           const collect=onDelta&&!privacy.handles.size&&!privacy.hasPreferredName?(delta:string)=>finalDeltas.push(delta):undefined;
           if(native){
             let analyticalIndex=0;
@@ -273,12 +295,15 @@ export function coachService(auth:SignedIn){
           }else{
             reply=await connection.chat(selection,context.system,context.messages,signal,collect);
           }
+          pending=false;
           reply.text=privacy.restore(reply.text);
         }
         const billed=reply.costMicros+routingCharge.costMicros;
-        checked(await usage().update({billed_micros:billed,prompt_tokens:reply.promptTokens+routingCharge.promptTokens,
-          completion_tokens:reply.completionTokens+routingCharge.completionTokens})
+        accounted={costMicros:billed,promptTokens:reply.promptTokens+routingCharge.promptTokens,
+          completionTokens:reply.completionTokens+routingCharge.completionTokens};
+        checked(await usage().update({billed_micros:billed,prompt_tokens:accounted.promptTokens,completion_tokens:accounted.completionTokens})
           .eq('id',requestId).eq('user_id',id));
+        settled=true;
         if(billed>reservation||reply.costMicros>perCall) throw new CoachError('OpenRouter reported a cost above the approved estimate. Review your usage.',502);
         if(replyIsAnnouncement(reply.text)) throw new CoachError('The model stopped before answering. Retry the message or choose a different model.',502);
         signal.throwIfAborted();
@@ -295,10 +320,17 @@ export function coachService(auth:SignedIn){
           .eq('conversation_id',command.id).eq('user_id',id).eq('attempt',attempt));
       }
     }catch(error){
+      if(pending&&error instanceof CoachProviderError&&error.charge){
+        accounted={costMicros:accounted.costMicros+error.charge.costMicros,promptTokens:accounted.promptTokens+error.charge.promptTokens,
+          completionTokens:accounted.completionTokens+error.charge.completionTokens};
+        pending=false;
+      }
       if(deadline.aborted&&!requestSignal.aborted) throw new CoachError('Coach took too long. Retry with a shorter time range.',504);
       throw error;
     }finally{
-      if(!sent) checked(await usage().update({billed_micros:0}).eq('id',requestId).eq('user_id',id));
+      if(requestId&&!settled) checked(await usage().update({billed_micros:accounted.costMicros,
+        unconfirmed_micros:pending?perCall:null,prompt_tokens:accounted.promptTokens,
+        completion_tokens:accounted.completionTokens}).eq('id',requestId).eq('user_id',id));
     }
   }
   return {
@@ -310,14 +342,15 @@ export function coachService(auth:SignedIn){
       const [personal,setting,history,currentUsage,schema,workoutSchema]=await Promise.all([
         vault.connected(),configuration(),
         usage().select('id,created_at,topic,answer').eq('user_id',id).not('answer','is',null).gte('created_at',cutoff).order('created_at',{ascending:false}).limit(20),
-        usage().select('reserved_micros,billed_micros,prompt_tokens,completion_tokens').eq('user_id',id).gte('created_at',month).limit(240),
+        usage().select('reserved_micros,billed_micros,unconfirmed_micros,prompt_tokens,completion_tokens').eq('user_id',id).gte('created_at',month).limit(240),
         auth.client.from('coach_turns').select('evidence').eq('user_id',id).limit(0),
         auth.client.from('workouts').select('routine_id').eq('user_id',id).limit(0),
       ]);
       checked(schema);
       checked(workoutSchema);
       const rows=checked(currentUsage)??[];
-      const usd=rows.reduce((sum,row)=>sum+Number(row.billed_micros??row.reserved_micros),0)/1_000_000;
+      const usd=rows.reduce((sum,row)=>sum+Number(row.billed_micros??0),0)/1_000_000;
+      const unconfirmedUsd=rows.reduce((sum,row)=>sum+Number(row.unconfirmed_micros??(row.billed_micros===null?row.reserved_micros:0)),0)/1_000_000;
       let connectionIssue:null|'invalid-key'|'credit-limit'|'unavailable-model'|'provider-outage'=null;
       if(setting?.enabled&&setting.chat_consent_at&&(setting.credential_source==='personal'?personal:process.env.OPENROUTER_INSTANCE_KEY)){
         const selection=selectionSchema.parse({model:setting.model,endpoint:setting.endpoint,prompt:setting.prompt_price,completion:setting.completion_price});
@@ -334,7 +367,7 @@ export function coachService(auth:SignedIn){
       const exposed=setting?{enabled:setting.enabled,model:setting.model,credential_source:setting.credential_source,
         monthly_micros:setting.monthly_micros,chatConsent:Boolean(setting.chat_consent_at)}:null;
       return {personal,instance:Boolean(process.env.OPENROUTER_INSTANCE_KEY),setting:exposed,history:checked(history)??[],connectionIssue,
-        usage:{requests:rows.length,usd,
+        usage:{requests:rows.length,usd,unconfirmedUsd,
           tokens:rows.reduce((sum,row)=>sum+(row.prompt_tokens??0)+(row.completion_tokens??0),0)}};
     },
     async setup(input:z.infer<typeof setupSchema>,signal?:AbortSignal){
@@ -389,22 +422,22 @@ export function coachService(auth:SignedIn){
         .gt('created_at',new Date(Date.now()-86400000).toISOString()).not('answer','is',null).order('created_at',{ascending:false}).limit(1).maybeSingle());
       if(cached) return cached;
       const reservation=reserveMicros(selection);
-      const requestId=checked(await client.rpc('reserve_coach_request',{owner_id:id,settings_revision:setting.revision,cost_micros:reservation}));
-      if(!requestId) throw new CoachError('Coach is cooling down or has reached the monthly usage limit. Review your settings or try again later.',429);
       signal.throwIfAborted();
       const {models}=await connection.models(signal);
       const available=models.some(model=>model.model===selection.model&&model.endpoint===selection.endpoint&&
         model.prompt<=selection.prompt&&model.completion<=selection.completion&&isFree(model)===isFree(selection));
-      if(!available){
-        checked(await usage().update({billed_micros:0}).eq('id',requestId).eq('user_id',id));
-        throw new CoachError('Your model no longer meets the approved pricing and retention requirements. Choose a new model in setup.');
+      if(!available) throw new CoachError('Your model no longer meets the approved pricing and retention requirements. Choose a new model in setup.');
+      signal.throwIfAborted();
+      const requestId=await reserve(setting.revision,reservation);
+      let reply:Awaited<ReturnType<typeof connection.answer>>;
+      try{
+        reply=await connection.answer(selection,coachInstructions,context,signal);
+      }catch(error){
+        const charge=error instanceof CoachProviderError?error.charge:undefined;
+        checked(await usage().update({billed_micros:charge?.costMicros??0,unconfirmed_micros:charge?null:reservation,
+          prompt_tokens:charge?.promptTokens??0,completion_tokens:charge?.completionTokens??0}).eq('id',requestId).eq('user_id',id));
+        throw error;
       }
-      const current=await configuration();
-      if(!current?.enabled||current.revision!==setting.revision){
-        checked(await usage().update({billed_micros:0}).eq('id',requestId).eq('user_id',id));
-        throw new CoachError('Coach settings changed during this request. Try again when ready.',409);
-      }
-      const reply=await connection.answer(selection,coachInstructions,context,signal);
       checked(await usage().update({billed_micros:reply.costMicros,prompt_tokens:reply.promptTokens,completion_tokens:reply.completionTokens})
         .eq('id',requestId).eq('user_id',id));
       if(reply.costMicros>reservation) throw new CoachError('OpenRouter reported a cost above the approved estimate. Review your usage.',502);

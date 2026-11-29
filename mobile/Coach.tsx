@@ -14,7 +14,7 @@ import {appUrl,mobileRequest,validOrigin} from './session';
 import {Button,ui,type Palette} from './ui';
 
 type Status={personal:boolean;instance:boolean;setting:{enabled:boolean;chatConsent:boolean;credential_source:'personal'|'instance';monthly_micros:number}|null;
-  usage:{requests:number;usd:number};history:{id:string;topic:Topic;answer:string}[];connectionIssue?:CoachConnectionIssue};
+  usage:{requests:number;usd:number;unconfirmedUsd:number};history:{id:string;topic:Topic;answer:string}[];connectionIssue?:CoachConnectionIssue};
 
 function Markdown({value,p}:{value:string;p:Palette}){
   return <View>{coachMarkdown(value).map(({kind,parts},index)=><Text selectable key={index} style={[ui.text,{color:p.text,
@@ -120,7 +120,7 @@ export function MobileCoach({session,p,refreshDiary}:{session:Session;p:Palette;
       {ready&&chat.error&&<Text accessibilityLiveRegion="polite" style={caption}>{chat.error}</Text>}
       {setup?<View style={[ui.panel,{borderColor:p.line}]}>
         <Text style={[ui.section,{color:p.text}]}>{model?'Choose your model':'Connect OpenRouter'}</Text>
-        {status?.setting&&<Text style={caption}>{status.usage.requests} requests · ${status.usage.usd.toFixed(4)} of ${(status.setting.monthly_micros/1_000_000).toFixed(2)} this UTC month</Text>}
+        {status?.setting&&<Text style={caption}>{status.usage.requests} requests · ${status.usage.usd.toFixed(6)} reported of ${(status.setting.monthly_micros/1_000_000).toFixed(2)} this UTC month{status.usage.unconfirmedUsd>0&&' · $'+status.usage.unconfirmedUsd.toFixed(6)+' reserved or unconfirmed'}</Text>}
         {status?.instance&&<Button p={p} text={source==='instance'?'Using instance key':'Using personal key'} disabled={working}
           action={()=>{setSource(source==='instance'?'personal':'instance');setModels([]);setKey('');}}/>}
         {!model&&source==='personal'&&<TextInput accessibilityLabel="OpenRouter API key" placeholder={status?.personal?'Replacement key (optional)':'OpenRouter API key'}

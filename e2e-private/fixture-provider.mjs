@@ -23,24 +23,31 @@ globalThis.fetch=async(input,options)=>{
   if(url.origin!=='https://openrouter.ai') return realFetch(input,options);
   assert.equal(new Headers(options?.headers).get('Authorization'),'Bearer synthetic-test-provider-key');
   if(url.pathname.endsWith('/key')) return Response.json({data:{label:'Synthetic key'}});
-  if(url.pathname.endsWith('/endpoints/zdr')) return Response.json({data:['free','fallback'].map(model=>({
+  if(url.pathname.endsWith('/endpoints/zdr')) return Response.json({data:['free','fallback','paid'].map(model=>({
     model_id:'synthetic/'+model,model_name:'Synthetic model '+model,provider_name:'Synthetic',tag:'synthetic',
-    context_length:32000,supported_parameters:model==='free'?['max_tokens','tools']:['max_tokens'],pricing:{prompt:0,completion:0},
+    context_length:32000,supported_parameters:model==='free'?['max_tokens','tools']:['max_tokens'],pricing:{prompt:model==='paid'?0.000002:0,completion:0},
   }))});
   assert.equal(url.pathname,'/api/v1/chat/completions');
   const {model,messages,tools,provider}=JSON.parse(options.body);
   assert.equal(provider.zdr,true);
   assert.equal(provider.data_collection,'deny');
   assert.deepEqual(provider.only,['synthetic']);
-  assert.ok(!/synthetic_partner7|synthetic\.track2|synthetic_isolated|great session|example\.invalid/i.test(JSON.stringify(messages)));
+  assert.ok(!/synthetic_partner7|synthetic\.track2|synthetic_isolated|great session|example\.invalid|\bSam\b/.test(JSON.stringify(messages)));
   const system=messages[0].content;
   assert.match(system,/PERSONALGYMTRACK Coach/);
   const current=messages.findLast(row=>row.role==='user')?.content??'';
   const broad=messages.findLast(row=>row.role==='user')?.content.includes('goede punten van mijn trainingen');
-  if(system.includes('Today in the diary')){
-    const today=system.match(/Today in the diary is (\d{4}-\d{2}-\d{2})/)[1];
+  if(system.includes('Today in the athlete')){
+    const today=system.match(/timezone \([^)]+\) is (\d{4}-\d{2}-\d{2})/)[1];
     let operations=[];
-    if(broad){
+    if(current==='hee coach, alles chill?'){
+      assert.ok(!messages.some(row=>row.role==='tool'));
+      const answer=system.includes('Use [athlete]')?'Hee [athlete], alles chill!':'Hee, alles chill!';
+      return respond(model,tools?{content:answer}:{content:JSON.stringify({operations,answer})});
+    }else if(current.includes('wat deed ik bij mn laatste training')){
+      if(model==='synthetic/fallback') assert.match(system,/timezone \(Pacific\/Kiritimati\)/);
+      operations=[analyze('workouts',today,{limit:1,compare:true})];
+    }else if(broad){
       operations=[analyze('training',today),analyze('muscles',today)];
       return Response.json({model,usage,choices:[{finish_reason:'tool_calls',message:{role:'assistant',
         content:'Even je data checken voor je echte punten en valkuilen.',
@@ -98,6 +105,19 @@ globalThis.fetch=async(input,options)=>{
     evidence.hypothetical=returned.flatMap(result=>result.hypothetical?[result.hypothetical]:[]);
   }
   const strength=evidence.results.find(row=>row.tool==='strength')?.result.exercises[0];
+  if(current.includes('wat deed ik bij mn laatste training')){
+    const {sessions}=evidence.results.find(row=>row.tool==='workouts').result;
+    const {minutes,exercises,volume}=sessions[0];
+    const [lift]=exercises;
+    assert.equal(exercises.length,model==='synthetic/fallback'?7:1);
+    assert.equal(exercises.flatMap(exercise=>exercise.sets).length,model==='synthetic/fallback'?21:1);
+    assert.equal(lift.primary,'chest');
+    assert.deepEqual(lift.sets[0].slice(0,4),[1,'normal',5,90]);
+    assert.equal(lift.history.previous.sets[0][1],88);
+    assert.equal(lift.history.bestPriorWeightKg,88);
+    assert.ok(lift.history.averageSessionHeaviestKg<88);
+    return respond(model,{content:`Je trainde ${minutes} minuten met ${exercises.length} oefeningen. ${lift.exercise}: ${lift.sets[0][2]} × ${lift.sets[0][3]} kg, ${volume} kg volume. Vorige keer was het 88 kg.`});
+  }
   if(current.includes('bnch')){
     const {tagged,other}=strength.partnerComparison;
     return respond(model,{content:`Met Partner 1 was je zwaarste set van vijf gemiddeld ${tagged.meanSessionHeaviestKg} kg (${tagged.sessions} trainingen), tegenover ${other.meanSessionHeaviestKg} kg (${other.sessions} trainingen).`});

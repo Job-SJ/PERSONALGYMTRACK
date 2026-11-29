@@ -10,7 +10,7 @@ import {CoachChat,CoachMarkdown} from './coach-chat';
 
 type Reply={id:string;created_at:string;topic:Topic;answer:string};
 type Status={personal:boolean;instance:boolean;setting:{enabled:boolean;chatConsent:boolean;model:string;credential_source:'personal'|'instance';monthly_micros:number}|null;
-  history:Reply[];usage:{requests:number;usd:number;tokens:number};connectionIssue?:CoachConnectionIssue};
+  history:Reply[];usage:{requests:number;usd:number;unconfirmedUsd:number;tokens:number};connectionIssue?:CoachConnectionIssue};
 const money=(value:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:6}).format(value);
 
 async function coachRequest<T>(signal:AbortSignal,payload?:object):Promise<T>{
@@ -111,7 +111,7 @@ export function Coach(){
     {!status&&!loading&&<button className="quiet" onClick={()=>void run(refresh)}>Retry readiness check</button>}
     {status&&setup&&<section className="panel coach-panel">
       <h2>{model?'Choose your model':'Connect OpenRouter'}</h2>
-      {status.setting&&<p className="muted">{status.usage.requests} requests ? {money(status.usage.usd)} of {money(status.setting.monthly_micros/1_000_000)} this UTC month</p>}
+      {status.setting&&<p className="muted">{status.usage.requests} requests ? {money(status.usage.usd)} reported of {money(status.setting.monthly_micros/1_000_000)} this UTC month{status.usage.unconfirmedUsd>0&&' · '+money(status.usage.unconfirmedUsd)+' reserved or unconfirmed'}</p>}
       {status.setting?.enabled&&!status.setting.chatConsent&&<form className="form" onSubmit={event=>{
         event.preventDefault();void run(async signal=>{
           await coachRequest(signal,{action:'chat-consent',consent:true});

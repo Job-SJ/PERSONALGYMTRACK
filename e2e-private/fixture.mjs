@@ -29,6 +29,10 @@ const today=format.format(new Date());
 const on=(offset)=>new Date(Date.parse(today)+offset*86400000).toISOString().slice(0,10);
 const created='2025-01-01T00:00:00Z';
 const template={id:'fixture-bench',title:'Bench Press (Barbell)',type:'weight_reps',equipment:'barbell',primary_muscle:'chest',secondary_muscles:['triceps']};
+const extraTemplates=[['Cable Row','back'],['Leg Press','quadriceps'],['Hamstring Curl','hamstrings'],
+  ['Lateral Raise','shoulders'],['Cable Curl','biceps'],['Triceps Extension','triceps']].map(([title,primary_muscle],index)=>({
+  id:'fixture-extra-'+index,title,type:'weight_reps',primary_muscle,secondary_muscles:[],
+}));
 const entries=[{id:'40000000-0000-4000-8000-000000000004',day:today,meal:'Lunch',created_at:today+'T12:00:00Z',
   portion:{amount:200,unit:'g',food:{name:'Synthetic oat bowl',source:'Custom label',preparation:'As sold',basis:'g',values:{kcal:180,protein:12,carbs:20,fat:5}}}}];
 const factors=[{id:factorId,status:'verified',factor_type:'totp',friendly_name:'Synthetic factor',created_at:created,updated_at:created}];
@@ -60,8 +64,8 @@ function signIn(id,aal){
 }
 function rows(table,id){
   const isOne=id===userOne;
-  if(table==='preferences') return [preferences.get(id)??{theme:id===userTwo?'light':'dark'}];
-  if(table==='exercise_templates') return [template];
+  if(table==='preferences') return [preferences.get(id)??(id===userTwo?{theme:'light',preferred_name:'Sam',coach_use_name:true}:{theme:'dark'})];
+  if(table==='exercise_templates') return isOne?[template]:[template,...extraTemplates];
   if(table==='sync_state') return [];
   if(table==='nutrition_entries') return [...(isOne?entries:[]),...[...confirmedFoods.values()].filter(row=>row.user_id===id)];
   if(table==='nutrition_library') return isOne?[
@@ -71,11 +75,15 @@ function rows(table,id){
   if(table==='body_measurements') return [{id:'fixture-weight',day:on(-1),kind:'weight',source:'manual',value:isOne?82:61}];
   if(table==='workouts') return Array.from({length:isOne?12:3},(_,index)=>({
     id:'fixture-workout-'+index,title:(isOne?'Cedar':'Maple')+' session '+(index+1),source:'hevy',
-    started_at:on(-1-index*4)+'T17:00:00Z',ended_at:on(-1-index*4)+'T18:00:00Z',
+    started_at:on(-1-index*4)+'T17:00:00Z',ended_at:on(-1-index*4)+(id===userTwo&&index===0?'T18:16:00Z':'T18:00:00Z'),
     notes:index<2?(isOne?['Great session (@Synthetic_Partner7) & @synthetic.track2','@SYNTHETIC_PARTNER7 @synthetic_partner7'][index]:'@synthetic_isolated'):null,
-    workout_exercises:[{position:0,template_id:template.id,title:template.title,notes:null,workout_sets:[
-      {position:0,type:'normal',reps:5,weight_kg:90-index*2,duration_seconds:null,distance_meters:null,rpe:8},
-    ]}],
+    workout_exercises:(id===userTwo&&index===0?[template,...extraTemplates]:[template]).map((exercise,position)=>({
+      position,template_id:exercise.id,title:exercise.title,notes:null,
+      workout_sets:Array.from({length:id===userTwo&&index===0?3:1},(_,set)=>({
+        position:set,type:'normal',reps:5+set,weight_kg:(position?20+position*5:90)-index*2-set*2,
+        duration_seconds:null,distance_meters:null,rpe:8,
+      })).reverse(),
+    })).reverse(),
   }));
   return [];
 }
@@ -163,11 +171,12 @@ if(process.env.PGT_FIXTURE_LISTEN==='1'){
       }
       if(auth==='sb_secret_synthetic-fixture'){
         if(url.pathname.endsWith('/reserve_auth_request')) return send(200,true);
-        if(table==='rpc'&&url.pathname.endsWith('/reserve_coach_request')){
-          return send(200,body.cost_micros===0?'50000000-0000-4000-8000-000000000005':null);
+        if(table==='rpc'&&url.pathname.endsWith('/reserve_coach_turn')){
+          return send(200,body.cost_micros===0?{id:'50000000-0000-4000-8000-000000000005'}:{reason:'monthly_budget'});
         }
         if(table==='coach_settings'&&(owner===userOne||owner===userTwo||owner===budgetUser)) return send(200,[{
-          enabled:true,consent_at:created,chat_consent_at:created,credential_source:'instance',model:owner===userOne?'synthetic/free':'synthetic/fallback',
+          enabled:true,consent_at:created,chat_consent_at:created,credential_source:'instance',
+          model:owner===userOne?'synthetic/free':owner===budgetUser?'synthetic/paid':'synthetic/fallback',
           endpoint:'synthetic',prompt_price:owner===budgetUser?0.000002:0,completion_price:0,monthly_micros:0,revision:'60000000-0000-4000-8000-000000000006',
         }]);
         if(table==='coach_conversations'||table==='coach_turns'){

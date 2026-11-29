@@ -94,7 +94,8 @@ export function useCoachChat(transport:Transport,randomId:()=>string,stream:bool
     setTurns([]);setSelected(undefined);setError('');setActiveMeal(undefined);
   }
   async function generate(command:Extract<ChatCommand,{action:'send'|'retry'}>,signal:AbortSignal,incremental=stream){
-    const result=await request({...command,stream:incremental},signal,delta=>setPartial(value=>value+delta));
+    const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const result=await request({...command,stream:incremental,timezone},signal,delta=>setPartial(value=>value+delta));
     if(result.turn?.id!==command.turn||!result.turn.answer?.trim()) throw new Error('The response was interrupted. Retry to continue.');
     const turn=result.turn;
     if(turn.evidence?.mealDraft) setActiveMeal({id:turn.id,draft:turn.evidence.mealDraft,confirmed:false});
