@@ -279,7 +279,7 @@ test('signed-in dashboard, integrated Coach and notification center fit the view
   await page.screenshot({path:info.outputPath('notifications-'+theme+'.png'),animations:'disabled'});
   await page.goto('/app/settings');
   await page.getByRole('button',{name:'Sign out'}).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/login$/);
 });
 
 for(const theme of ['dark','light']) test(`Coach setup and free-text follow-ups in ${theme} mode`,async({page},info)=>{
@@ -439,7 +439,8 @@ test('an expired confirmation link offers a fresh email and invite mode hides re
   await expect(page.getByRole('main').getByRole('alert')).toContainText('expired');
   await expect(page.getByRole('button',{name:'Resend verification email'})).toBeVisible();
   await page.goto('/register');
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(/\/register$/);
+  await expect(page.getByRole('heading',{name:'Access by invitation'})).toBeVisible();
 });
 
 test('verification, enrollment, MFA-protected password reset and account deletion',async({page},info)=>{
@@ -453,7 +454,8 @@ test('verification, enrollment, MFA-protected password reset and account deletio
   await expect(page.getByRole('main').getByRole('alert')).toContainText('Try again');
   await page.getByLabel('Authenticator code').fill('123456');
   await page.getByRole('button',{name:'Verify code'}).click();
-  await expect(page).toHaveURL(/\/app\/account$/);
+  await expect(page).toHaveURL(/\/app$/);
+  await page.goto('/app/account');
   await page.getByRole('button',{name:'Sign out'}).click();
   await page.goto('/auth/confirm?type=recovery&token_hash=synthetic-recovery-lifecycle');
   await page.getByRole('button',{name:'Continue'}).click();
@@ -472,7 +474,7 @@ test('verification, enrollment, MFA-protected password reset and account deletio
   await page.getByRole('checkbox',{name:'I want to permanently delete my account and data.'}).check();
   await page.getByLabel('Authenticator code').fill('123456');
   await page.getByRole('button',{name:'Delete account',exact:true}).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/login$/);
   await page.goto('/app/nutrition');
   await expect(page).toHaveURL(/\/login$/);
 });

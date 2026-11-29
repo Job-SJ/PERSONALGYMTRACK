@@ -1,15 +1,17 @@
 import Link from 'next/link';
 import {login} from '../actions';
-import {configured,publicRegistration,registrationMode} from '../../lib/supabase';
-import {AuthFields,AuthFrame,authLocale} from '../../components/auth-frame';
+import {configured,registrationAvailability} from '../../lib/supabase';
+import {AuthFields,AuthFrame,AuthNavigation,authLocale} from '../../components/auth-frame';
 import {authCopy} from '../../lib/auth-copy';
 
 export default async function Login({searchParams}:{searchParams:Promise<{status?:string}>}){
   const {status}=await searchParams;
   const t=authCopy(await authLocale());
-  return <AuthFrame title={t.welcome}>{!configured()?
+  const mode=registrationAvailability();
+  return <AuthFrame title={t.login}>{!configured()?
     <p>Configure Supabase locally to enable sign-in. <Link href="/">View the setup dashboard</Link></p>:
     <>
+      {mode==='public'&&<AuthNavigation active="login" t={t}/>}
       <form action={login} className="form">
         <AuthFields password="current"/>
         {status==='reset'&&<p role="status">{t.resetDone}</p>}
@@ -18,9 +20,10 @@ export default async function Login({searchParams}:{searchParams:Promise<{status
         <button className="button">{t.login}</button>
       </form>
       <nav className="auth-links">
-        <Link href="/reset">{t.forgot}</Link><Link href="/verify">{t.verify}</Link>
-        {publicRegistration()?<Link href="/register">{t.register}</Link>:registrationMode()==='invite'?<small>{t.invite}</small>:null}
+        <Link href="/reset">{t.forgot}</Link>
+        {(mode==='public'||status==='failed')&&<Link href="/verify">{t.verify}</Link>}
       </nav>
+      {mode==='invite'&&<p className="auth-note">{t.invitationRequired}</p>}
     </>}
   </AuthFrame>;
 }

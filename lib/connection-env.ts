@@ -21,7 +21,7 @@ export function authCookieOptions(production = process.env.NODE_ENV==='productio
   return {httpOnly:true,secure:production,sameSite:'lax' as const};
 }
 
-export function configuredSupabase(env = process.env) {
+export function configuredSupabase(env:Record<string,string|undefined>=process.env) {
   // Both callers run on the server. Read the environment at request time so
   // credentials configured after a production build are picked up on restart.
   return publicSupabase(env[urlVariable], env[keyVariable]);
@@ -30,4 +30,13 @@ export function configuredSupabase(env = process.env) {
 export function registrationMode(env:Record<string,string|undefined>=process.env) {
   const mode=env.PGT_REGISTRATION_MODE;
   return mode==='public'||mode==='disabled'?mode:'invite';
+}
+
+// Hosted Auth signup stays closed until a supported production architecture is validated.
+export function registrationAvailability(env:Record<string,string|undefined>=process.env){
+  const mode=registrationMode(env);
+  if(mode!=='public') return mode;
+  const connection=configuredSupabase(env);
+  return connection&&new URL(connection.url).hostname==='127.0.0.1'&&
+    env.PGT_LOCAL_AUTH_SIGNUP==='1'&&env.PGT_TURNSTILE_SITE_KEY?.trim()?'public':'disabled';
 }
